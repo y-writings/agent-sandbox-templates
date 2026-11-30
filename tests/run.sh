@@ -188,6 +188,58 @@ if printf '%s' "$stream_body" | python3 -c 'import json,sys; d=json.load(sys.std
 else
   bad "streaming probe body was not valid: $stream_body"
 fi
+export PI_SBX_STUB_BROWSER=true
+if pi_sbx_assert_host_settings >/tmp/pi-sbx-test.out 2>&1; then
+  bad "host setting check passed while browser.enabled was true"
+else
+  ok "an earlier drifted host setting is not hidden by a later success"
+fi
+unset PI_SBX_STUB_BROWSER
+if command -v node >/dev/null 2>&1; then
+  probe_port_file=$HOME_DIR/probe-port
+  python3 - "$probe_port_file" <<'PY' &
+import sys
+from http.server import BaseHTTPRequestHandler, HTTPServer
+path = sys.argv[1]
+entries = ",".join('{"id":"pad-%d"}' % i for i in range(80))
+body = ('{"data":[%s,{"id":"test-model"}]}' % entries).encode()
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def log_message(self, *args):
+        return
+server = HTTPServer(("127.0.0.1", 0), Handler)
+with open(path, "w", encoding="utf-8") as handle:
+    handle.write(str(server.server_address[1]))
+server.serve_forever()
+PY
+  probe_pid=$!
+  probe_port=""
+  i=0
+  while [ "$i" -lt 50 ]; do
+    if [ -s "$probe_port_file" ]; then
+      probe_port=$(cat "$probe_port_file")
+      break
+    fi
+    i=$((i + 1))
+    sleep 0.05
+  done
+  probe_out=$(node "$ROOT/templates/pi/kit/files/home/pi-sbx-probe.js" GET "http://127.0.0.1:${probe_port}/v1/models" "" 5000 || true)
+  kill "$probe_pid" >/dev/null 2>&1 || true
+  wait "$probe_pid" >/dev/null 2>&1 || true
+  if pi_sbx_probe_has_model "$probe_out" test-model; then
+    ok "the probe keeps a model id that sits past the first 400 characters"
+  else
+    bad "the probe dropped the model id from a long /v1/models body"
+    printf '%s\n' "$probe_out" | head -n 5 | sed 's/^/     /'
+  fi
+else
+  bad "node is required to test the probe body"
+fi
 python3 - "$PI_SBX_HOME/kit/files/home/.pi/agent/settings.json" <<'PY'
 import json, sys
 data = json.load(open(sys.argv[1]))

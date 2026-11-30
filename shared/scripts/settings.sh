@@ -36,16 +36,19 @@ pi_sbx_setting_require() {
 }
 
 pi_sbx_assert_host_settings() {
-  pi_sbx_setting_require ssh.agentForwardingEnabled false
-  pi_sbx_setting_require browser.enabled false
-  pi_sbx_setting_require skills.defaultMode off
-  pi_sbx_setting_require model.server.enabled false
-  pi_sbx_setting_require telemetry.disabled true
-  pi_sbx_setting_require diagnostics.autoUpload no
-  pi_sbx_setting_require clipboard.imagePaste false
-  pi_sbx_setting_require clipboard.textCopy false
-  pi_sbx_setting_require clone.legacyTcpRemote false
-  pi_sbx_setting_require feature.udp-egress false
+  # Each check must be explicit. verify calls this from `if`, which turns
+  # errexit off for the whole function, so a bare `return 1` would otherwise
+  # be overwritten by a later success.
+  pi_sbx_setting_require ssh.agentForwardingEnabled false || return 1
+  pi_sbx_setting_require browser.enabled false || return 1
+  pi_sbx_setting_require skills.defaultMode off || return 1
+  pi_sbx_setting_require model.server.enabled false || return 1
+  pi_sbx_setting_require telemetry.disabled true || return 1
+  pi_sbx_setting_require diagnostics.autoUpload no || return 1
+  pi_sbx_setting_require clipboard.imagePaste false || return 1
+  pi_sbx_setting_require clipboard.textCopy false || return 1
+  pi_sbx_setting_require clone.legacyTcpRemote false || return 1
+  pi_sbx_setting_require feature.udp-egress false || return 1
 }
 
 pi_sbx_apply_host_settings() {

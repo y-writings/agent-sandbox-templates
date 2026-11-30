@@ -25,7 +25,14 @@ case "${1:-}" in
       get)
         key=${2:-}
         case "$key" in
-          ssh.agentForwardingEnabled|browser.enabled|model.server.enabled|clipboard.imagePaste|clipboard.textCopy|clone.legacyTcpRemote)
+          browser.enabled)
+            if [ "${PI_SBX_STUB_BROWSER:-false}" = "true" ]; then
+              json_setting "$key" true
+            else
+              json_setting "$key" false
+            fi
+            ;;
+          ssh.agentForwardingEnabled|model.server.enabled|clipboard.imagePaste|clipboard.textCopy|clone.legacyTcpRemote)
             json_setting "$key" false
             ;;
           telemetry.disabled)

@@ -49,7 +49,7 @@ if (method === "DNS") {
     .then(async (res) => {
       const text = await res.text();
       console.log("status=" + res.status);
-      console.log(text.slice(0, 400));
+      console.log(text);
       clearTimeout(timer);
     })
     .catch((err) => {

@@ -226,19 +226,29 @@ pi_sbx_check_fs() {
   fi
 }
 
+pi_sbx_show_probe() {
+  printf '%s\n' "$1" | awk 'NR <= 20 { print "     " $0 }'
+}
+
+pi_sbx_probe_has_model() {
+  local out=$1 model=$2
+  printf '%s\n' "$out" | grep -q '^status=200$' || return 1
+  printf '%s\n' "$out" | grep -qF -- "$model"
+}
+
 pi_sbx_check_net() {
   local name=$1 out body
   pi_sbx_say "network"
   out=$(pi_sbx_probe "$name" GET "http://host.docker.internal:${PI_SBX_PORT}/v1/models" "" 20000 || true)
-  printf '%s\n' "$out" | sed 's/^/     /'
-  if printf '%s\n' "$out" | grep -q '^status=200$' && printf '%s\n' "$out" | grep -q "$PI_SBX_MODEL"; then
+  pi_sbx_show_probe "$out"
+  if pi_sbx_probe_has_model "$out" "$PI_SBX_MODEL"; then
     pi_sbx_ok "sandbox GET /v1/models returned the configured model"
   else
     pi_sbx_bad "sandbox could not read /v1/models through host.docker.internal"
   fi
   body=$(pi_sbx_chat_body 0)
   out=$(pi_sbx_probe "$name" POST "http://host.docker.internal:${PI_SBX_PORT}/v1/chat/completions" "$body" 180000 || true)
-  printf '%s\n' "$out" | head -n 20 | sed 's/^/     /'
+  pi_sbx_show_probe "$out"
   if printf '%s\n' "$out" | grep -q '^status=200$' && printf '%s\n' "$out" | grep -q '"choices"'; then
     pi_sbx_ok "sandbox POST /v1/chat/completions returned choices"
   else
