@@ -4,6 +4,11 @@ set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 export PI_SBX_ROOT=$ROOT
+# GitHub Actions exports empty author variables, which override repo config.
+export GIT_AUTHOR_NAME=test
+export GIT_AUTHOR_EMAIL=test@localhost
+export GIT_COMMITTER_NAME=test
+export GIT_COMMITTER_EMAIL=test@localhost
 HOME_DIR=$(mktemp -d)
 export PI_SBX_HOME=$HOME_DIR/config
 export PATH="$ROOT/tests/bin:$PATH"
