@@ -91,7 +91,7 @@ pi_sbx_create_sandbox() {
 }
 
 pi_sbx_attach_checks() {
-  local name=$1 mode repo inspect
+  local name=$1 mode repo inspect recorded
   mode=$(pi_sbx_state_value "$name" mode) || pi_sbx_die "no pi-sbx record for $name. Refusing to attach. If a sandbox of that name exists, it was not created by this tool."
   if [ "$mode" != "clone" ]; then
     pi_sbx_die "sandbox $name is recorded as mode=$mode. Refusing to attach. This tool only attaches to clone-mode sandboxes it created."
@@ -99,6 +99,10 @@ pi_sbx_attach_checks() {
   repo=$(pi_sbx_state_value "$name" repo) || pi_sbx_die "state for $name has no repo"
   if [ "$repo" != "$PI_SBX_REPO" ]; then
     pi_sbx_die "sandbox $name was created for $repo, not $PI_SBX_REPO"
+  fi
+  recorded=$(pi_sbx_state_value "$name" port) || pi_sbx_die "sandbox $name has no recorded LM Studio port. Refusing to attach. Create a fresh sandbox with: pi-sbx run"
+  if [ "$recorded" != "$PI_SBX_PORT" ]; then
+    pi_sbx_die "sandbox $name was created for LM Studio port $recorded, and config is now $PI_SBX_PORT. Attaching would add rules for the new port without removing the old ones, and the sandbox still calls port $recorded. Create a fresh sandbox with: pi-sbx run"
   fi
   pi_sbx_sandbox_exists "$name" || pi_sbx_die "sandbox $name is not in sbx ls"
   inspect=$(pi_sbx_sbx inspect "$name" --json 2>&1) || pi_sbx_die "sbx inspect failed for $name; refusing to attach. Output: $inspect"

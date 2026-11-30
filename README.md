@@ -65,7 +65,7 @@ None of that is committed.
 | `pi-sbx build` | Renders the kit under `~/.config/pi-sbx/kit` and runs `sbx kit validate --offline`. No sandbox. |
 | `pi-sbx verify` | Creates a throwaway clone-mode sandbox and prints `[PASS]` or `[FAIL]` per check. Writes the stamp only when every check passes. Does not start pi. |
 | `pi-sbx` / `pi-sbx run --name NAME` | Fresh sandbox. Refuses a name that already exists. |
-| `pi-sbx attach NAME` | Reuses a sandbox this tool created in clone mode, after checking policy again. |
+| `pi-sbx attach NAME` | Reuses a sandbox this tool created in clone mode, after checking policy again. Refuses when that sandbox was created for a different LM Studio port. |
 | `pi-sbx collect NAME` | `git fetch` only, then commits, diffs, and paths that can run on the host. |
 | `pi-sbx stop NAME` | Stops the VM. Commits stay. |
 | `pi-sbx rm NAME` | Refuses while uncollected commits or a dirty tree exist. |

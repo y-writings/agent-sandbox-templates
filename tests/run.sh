@@ -334,6 +334,21 @@ else
   ok "attach did not start pi when inspect was not clone mode"
 fi
 
+printf 'mode=clone\nrepo=%s\nport=1234\nimage=%s\n' "$clean" "$(pi_sbx_read_digest)" > "$PI_SBX_HOME/sandboxes/oldport"
+pi_sbx_config_set lmstudio_port 5678
+pi_sbx_load_config
+pi_sbx_write_stamp
+reset_log
+expect_fail "attach refuses a sandbox recorded for a different LM Studio port" pi_sbx_cmd_attach oldport
+if grep -q '5678' "$LOG"; then
+  bad "attach applied policy for the new port"
+else
+  ok "attach did not apply policy for the new port"
+fi
+pi_sbx_config_set lmstudio_port 1234
+pi_sbx_load_config
+pi_sbx_write_stamp
+
 printf '== collect and rm\n'
 host=$HOME_DIR/host
 other=$HOME_DIR/other.git
