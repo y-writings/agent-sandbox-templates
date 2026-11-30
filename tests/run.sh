@@ -1,0 +1,344 @@
+#!/usr/bin/env bash
+# shellcheck shell=bash
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+export PI_SBX_ROOT=$ROOT
+HOME_DIR=$(mktemp -d)
+export PI_SBX_HOME=$HOME_DIR/config
+export PATH="$ROOT/tests/bin:$PATH"
+LOG=$HOME_DIR/sbx.log
+export PI_SBX_STUB_LOG=$LOG
+PASS=0
+FAIL=0
+
+# shellcheck disable=SC1091
+. "$ROOT/shared/scripts/lib.sh"
+# shellcheck disable=SC1091
+. "$ROOT/shared/scripts/guard.sh"
+# shellcheck disable=SC1091
+. "$ROOT/shared/scripts/policy.sh"
+# shellcheck disable=SC1091
+. "$ROOT/shared/scripts/settings.sh"
+# shellcheck disable=SC1091
+. "$ROOT/shared/scripts/build.sh"
+# shellcheck disable=SC1091
+. "$ROOT/shared/scripts/lifecycle.sh"
+# shellcheck disable=SC1091
+. "$ROOT/shared/scripts/setup.sh"
+# shellcheck disable=SC1091
+. "$ROOT/shared/scripts/verify.sh"
+# shellcheck disable=SC1091
+. "$ROOT/shared/scripts/update.sh"
+
+ok() { PASS=$((PASS + 1)); printf '  [PASS] %s\n' "$*"; }
+bad() { FAIL=$((FAIL + 1)); printf '  [FAIL] %s\n' "$*"; }
+
+expect_fail() {
+  local desc=$1
+  shift
+  if ( "$@" ) >/tmp/pi-sbx-test.out 2>&1; then
+    bad "$desc (command succeeded)"
+    sed 's/^/     /' /tmp/pi-sbx-test.out
+  else
+    ok "$desc"
+  fi
+}
+
+reset_log() { : > "$LOG"; }
+
+write_config() {
+  local repo=$1
+  mkdir -p "$PI_SBX_HOME"
+  cat > "$PI_SBX_HOME/config.env" <<EOF
+repo=$repo
+lmstudio_port=1234
+model_id=test-model
+context_window=8192
+max_tokens=256
+cpus=2
+memory=2g
+EOF
+}
+
+make_repo() {
+  local dir=$1
+  mkdir -p "$dir"
+  git -C "$dir" init -q
+  git -C "$dir" config user.name test
+  git -C "$dir" config user.email test@localhost
+  printf 'readme\n' > "$dir/README"
+  git -C "$dir" add README
+  git -C "$dir" commit -qm init
+}
+
+printf '== config\n'
+mkdir -p "$PI_SBX_HOME"
+printf 'allow_hosts=github.com\n' > "$PI_SBX_HOME/config.env"
+expect_fail "unknown config key is rejected" pi_sbx_load_config
+printf 'repo=/tmp/repo\nlmstudio_port=1234\ncpus=0\nmemory=8g\n' > "$PI_SBX_HOME/config.env"
+expect_fail "cpus 0 is rejected" pi_sbx_load_config
+# shellcheck disable=SC2016 # the config value is the literal text being rejected
+printf 'repo=/tmp/repo\nlmstudio_port=1234\ncpus=2\nmemory=8g\nmodel_id=$(id)\n' > "$PI_SBX_HOME/config.env"
+expect_fail "command substitution in config is rejected" pi_sbx_load_config
+
+printf '== guard\n'
+repo=$HOME_DIR/clean
+make_repo "$repo"
+if pi_sbx_guard_repo "$repo" >/tmp/pi-sbx-test.out 2>&1; then
+  ok "clean repo passes"
+else
+  bad "clean repo was rejected"
+  sed 's/^/     /' /tmp/pi-sbx-test.out
+fi
+printf 'x\n' > "$repo/.env"
+expect_fail "gitignored .env is rejected" pi_sbx_guard_repo "$repo"
+rm "$repo/.env"
+ln -s /etc/passwd "$repo/escape"
+expect_fail "absolute symlink is rejected" pi_sbx_guard_repo "$repo"
+rm "$repo/escape"
+token_prefix='ghp_'
+token="${token_prefix}$(python3 -c 'print("a" * 36)')"
+printf 'https://x:%s@github.com/a/b\n' "$token" > "$repo/.git/config.append"
+cat "$repo/.git/config.append" >> "$repo/.git/config"
+rm "$repo/.git/config.append"
+if ( pi_sbx_guard_repo "$repo" ) >/tmp/pi-sbx-test.out 2>&1; then
+  bad "credential in .git/config was accepted"
+else
+  if grep -q "$token" /tmp/pi-sbx-test.out; then
+    bad "guard printed the credential"
+  else
+    ok "credential in .git/config is rejected without printing it"
+  fi
+fi
+repo2=$HOME_DIR/history
+make_repo "$repo2"
+printf 'secret\n' > "$repo2/.env"
+git -C "$repo2" add .env
+git -C "$repo2" commit -qm add-env
+git -C "$repo2" rm -q .env
+git -C "$repo2" commit -qm drop-env
+expect_fail "secret path in git history is rejected" pi_sbx_guard_repo "$repo2"
+
+printf '== policy\n'
+if pi_sbx_policy_line_ok 1234 allow github.com:443 GET /; then
+  bad "allow for github.com was accepted"
+else
+  ok "allow for a non-local host is rejected"
+fi
+if pi_sbx_policy_line_ok 1234 allow "localhost:1234" GET /v1/admin; then
+  bad "extra LM Studio allow was accepted"
+else
+  ok "allow outside the two LM Studio routes is rejected"
+fi
+allows=$(pi_sbx_policy_read 1234 | awk '$1 == "allow" { print }')
+want=$(printf '%s\n' "allow localhost:1234 GET,HEAD /v1/models" "allow localhost:1234 POST /v1/chat/completions")
+if [ "$allows" = "$want" ]; then
+  ok "rules file allows only the two LM Studio routes"
+else
+  bad "rules file allows drifted: $allows"
+fi
+if pi_sbx_policy_list_state '[]' | grep -q empty; then
+  ok "empty policy list is empty"
+else
+  bad "empty policy list was not recognized"
+fi
+if pi_sbx_policy_list_state '[{"decision":"allow","resource":"github.com"}]' | grep -q allows; then
+  ok "an allow rule is recognized"
+else
+  bad "an allow rule was not recognized"
+fi
+
+printf '== build and fail-closed run\n'
+clean=$HOME_DIR/work
+make_repo "$clean"
+write_config "$clean"
+date -u +%Y-%m-%dT%H:%M:%SZ > "$PI_SBX_HOME/setup.stamp"
+reset_log
+if ( pi_sbx_cmd_build ) >/tmp/pi-sbx-test.out 2>&1; then
+  ok "build rendered a kit"
+else
+  bad "build failed"
+  sed 's/^/     /' /tmp/pi-sbx-test.out
+fi
+python3 - "$PI_SBX_HOME/kit/files/home/.pi/agent/models.json" <<'PY'
+import json, sys
+data = json.load(open(sys.argv[1]))
+model = data["providers"]["lmstudio"]
+assert model["baseUrl"] == "http://host.docker.internal:1234/v1"
+assert model["models"][0]["id"] == "test-model"
+assert model["models"][0]["contextWindow"] == 8192
+PY
+ok "models.json points at host.docker.internal and the configured model"
+python3 - "$PI_SBX_HOME/kit/files/home/.pi/agent/settings.json" <<'PY'
+import json, sys
+data = json.load(open(sys.argv[1]))
+assert data["defaultProjectTrust"] == "never"
+assert data["defaultModel"] == "test-model"
+assert data["enableInstallTelemetry"] is False
+PY
+ok "settings.json trusts no project and disables install telemetry"
+if grep -n -E 'permissions:|credentials:' "$PI_SBX_HOME/kit/spec.yaml"; then
+  bad "rendered spec declares permissions or credentials"
+else
+  ok "rendered spec has no permissions or credentials"
+fi
+if [ -x /usr/bin/sbx ]; then
+  if /usr/bin/sbx kit validate --offline "$PI_SBX_HOME/kit" >/tmp/pi-sbx-test.out 2>&1; then
+    ok "installed sbx accepted the kit (sbx kit validate --offline)"
+  else
+    bad "installed sbx rejected the kit"
+    sed 's/^/     /' /tmp/pi-sbx-test.out
+  fi
+else
+  ok "sbx is not installed here; kit validate is skipped"
+fi
+
+reset_log
+expect_fail "run without a verify stamp does not start" pi_sbx_cmd_run --name testrun
+if grep -q ' create ' "$LOG"; then
+  bad "run without a stamp called sbx create"
+else
+  ok "run without a stamp did not call sbx create"
+fi
+
+pi_sbx_load_config
+pi_sbx_write_stamp
+reset_log
+export PI_SBX_STUB_MODE=deny-chat
+if ( pi_sbx_cmd_run --name testrun ) >/tmp/pi-sbx-test.out 2>&1; then
+  bad "run started when chat completions were denied"
+else
+  ok "run refused when chat completions were denied"
+fi
+unset PI_SBX_STUB_MODE
+if grep -E '(^| )exec -it | -- pi$' "$LOG" >/dev/null; then
+  bad "pi was executed after a policy failure"
+else
+  ok "pi was not executed after a policy failure"
+fi
+if grep -q ' rm ' "$LOG"; then
+  ok "the new sandbox was removed after the policy failure"
+else
+  bad "the new sandbox was left in place after the policy failure"
+fi
+if grep -q -- '--clone' "$LOG" && grep -q -- '--skills off' "$LOG" && grep -q -- '--static-mcp none' "$LOG" \
+  && ! grep -E -- '--publish|--env|--mount|--allow-network' "$LOG" >/dev/null; then
+  ok "create used clone mode, skills off, no MCP, and no extra network or mounts"
+else
+  bad "create flags were not the locked-down set"
+  sed 's/^/     /' "$LOG"
+fi
+
+printf 'env\n' > "$clean/.env"
+reset_log
+expect_fail "run refuses a repo that contains .env" pi_sbx_cmd_run --name testenv
+rm -f "$clean/.env"
+if grep -q ' create ' "$LOG"; then
+  bad "create ran for a repo that contains .env"
+else
+  ok "create did not run for a repo that contains .env"
+fi
+
+mkdir -p "$PI_SBX_HOME/sandboxes"
+printf 'mode=direct\nrepo=%s\nport=1234\nimage=sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n' "$clean" > "$PI_SBX_HOME/sandboxes/testdirect"
+reset_log
+export PI_SBX_STUB_LS=testdirect
+expect_fail "attach refuses a sandbox recorded as direct mode" pi_sbx_cmd_attach testdirect
+unset PI_SBX_STUB_LS
+if grep -E '(^| )exec ' "$LOG" >/dev/null; then
+  bad "attach to a direct-mode record executed a command in the sandbox"
+else
+  ok "attach to a direct-mode record did not enter the sandbox"
+fi
+
+printf 'mode=clone\nrepo=%s\nport=1234\nimage=%s\n' "$clean" "$(pi_sbx_read_digest)" > "$PI_SBX_HOME/sandboxes/testclone"
+reset_log
+export PI_SBX_STUB_MODE=not-clone
+export PI_SBX_STUB_LS=testclone
+expect_fail "attach refuses inspect output that is not clone mode" pi_sbx_cmd_attach testclone
+unset PI_SBX_STUB_MODE PI_SBX_STUB_LS
+if grep -q ' -- pi' "$LOG"; then
+  bad "attach started pi when inspect was not clone mode"
+else
+  ok "attach did not start pi when inspect was not clone mode"
+fi
+
+printf '== collect and rm\n'
+host=$HOME_DIR/host
+other=$HOME_DIR/other.git
+make_repo "$host"
+git clone -q "$host" "$HOME_DIR/other-src"
+git -C "$HOME_DIR/other-src" checkout -q -b feature
+printf 'feature\n' > "$HOME_DIR/other-src/feature.txt"
+git -C "$HOME_DIR/other-src" add feature.txt
+git -C "$HOME_DIR/other-src" commit -qm feature
+git clone -q --bare "$HOME_DIR/other-src" "$other"
+git -C "$host" remote add sandbox-kept "$other"
+git -C "$host" fetch -q sandbox-kept
+missing=$(pi_sbx_uncollected_branches "$host" sandbox-kept)
+if printf '%s\n' "$missing" | grep -q '^feature$'; then
+  ok "a fetched branch that is not local is uncollected"
+else
+  bad "uncollected detection missed feature: $missing"
+fi
+write_config "$host"
+printf 'mode=clone\nrepo=%s\nport=1234\nimage=%s\n' "$host" "$(pi_sbx_read_digest)" > "$PI_SBX_HOME/sandboxes/kept"
+reset_log
+expect_fail "rm refuses uncollected commits" pi_sbx_cmd_rm kept
+if git -C "$host" rev-parse --verify preserve/kept/feature >/dev/null 2>&1; then
+  bad "rm created a preserve branch while refusing"
+else
+  ok "a refused rm did not create a branch"
+fi
+if grep -q ' rm ' "$LOG"; then
+  bad "a refused rm called sbx rm"
+else
+  ok "a refused rm did not call sbx rm"
+fi
+reset_log
+if ( pi_sbx_cmd_rm kept --preserve ) >/tmp/pi-sbx-test.out 2>&1; then
+  ok "rm --preserve completed"
+else
+  bad "rm --preserve failed"
+  sed 's/^/     /' /tmp/pi-sbx-test.out
+fi
+if git -C "$host" rev-parse --verify preserve/kept/feature >/dev/null 2>&1; then
+  ok "preserve branch points at the fetched commit"
+else
+  bad "preserve branch was not created"
+fi
+if [ "$(git -C "$host" rev-parse --abbrev-ref HEAD)" = "master" ] || [ "$(git -C "$host" rev-parse --abbrev-ref HEAD)" = "main" ]; then
+  ok "preserve did not move the host branch"
+else
+  bad "preserve moved the host branch"
+fi
+
+if grep -n -E 'git( -C "[^"]*")? (merge|push|checkout|cherry-pick|switch|reset)( |$)' "$ROOT/shared/scripts/lifecycle.sh" "$ROOT/shared/scripts/setup.sh" "$ROOT/shared/scripts/build.sh"; then
+  bad "a host script contains a forbidden git mutation"
+else
+  ok "host scripts do not merge, push, check out, cherry-pick, switch, or reset"
+fi
+if grep -n 'sbx cp' "$ROOT"/shared/scripts/*.sh "$ROOT"/bin/pi-sbx; then
+  bad "sbx cp is used"
+else
+  ok "sbx cp is not used"
+fi
+
+printf '== entrypoint\n'
+if "$ROOT/bin/pi-sbx" help 2>/tmp/pi-sbx-test.out | grep -q 'pi-sbx setup'; then
+  ok "help lists setup"
+else
+  bad "help did not list setup"
+fi
+rm -f "$PI_SBX_HOME/setup.stamp"
+expect_fail "an uninitialized command points at setup" "$ROOT/bin/pi-sbx" ls
+if grep -q 'pi-sbx setup' /tmp/pi-sbx-test.out; then
+  ok "the uninitialized error names pi-sbx setup"
+else
+  bad "the uninitialized error did not name setup"
+fi
+
+printf '\n== tests: %s pass, %s fail\n' "$PASS" "$FAIL"
+[ "$FAIL" -eq 0 ]
+rm -rf "$HOME_DIR"

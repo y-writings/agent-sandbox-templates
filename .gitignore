@@ -3,3 +3,7 @@
 .gh
 .opencode/plugins/entire.ts
 # end driftline
+
+# Local pi-sbx config is never part of this repo.
+config.env
+.pi-sbx-home/
