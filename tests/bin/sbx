@@ -88,7 +88,13 @@ case "${1:-}" in
         ;;
     esac
     ;;
-  create|exec|rm|stop|daemon) ;;
+  exec)
+    if [ "${PI_SBX_STUB_MODE:-}" = "status-fail" ] && printf '%s' "$*" | grep -q 'status'; then
+      printf '%s\n' "status failed" >&2
+      exit 1
+    fi
+    ;;
+  create|rm|stop|daemon) ;;
   ls)
     if [ -n "${PI_SBX_STUB_LS:-}" ]; then
       printf '%s\n' "$PI_SBX_STUB_LS"

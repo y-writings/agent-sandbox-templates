@@ -170,6 +170,19 @@ assert model["models"][0]["id"] == "test-model"
 assert model["models"][0]["contextWindow"] == 8192
 PY
 ok "models.json points at host.docker.internal and the configured model"
+pi_sbx_load_config
+unset MODEL
+if pi_sbx_json_lists_model '{"data":[{"id":"test-model"}]}'; then
+  ok "model check reads MODEL from the environment prefix"
+else
+  bad "model check did not see the configured id"
+fi
+stream_body=$(pi_sbx_chat_body 1)
+if printf '%s' "$stream_body" | python3 -c 'import json,sys; d=json.load(sys.stdin); raise SystemExit(0 if d.get("stream") is True and d.get("model")=="test-model" else 1)'; then
+  ok "streaming probe body is valid JSON with stream true"
+else
+  bad "streaming probe body was not valid: $stream_body"
+fi
 python3 - "$PI_SBX_HOME/kit/files/home/.pi/agent/settings.json" <<'PY'
 import json, sys
 data = json.load(open(sys.argv[1]))
@@ -312,6 +325,42 @@ if [ "$(git -C "$host" rev-parse --abbrev-ref HEAD)" = "master" ] || [ "$(git -C
   ok "preserve did not move the host branch"
 else
   bad "preserve moved the host branch"
+fi
+
+broken=$HOME_DIR/broken
+make_repo "$broken"
+git -C "$broken" remote add sandbox-broken "$HOME_DIR/missing.git"
+printf 'mode=clone\nrepo=%s\nport=1234\nimage=%s\n' "$broken" "$(pi_sbx_read_digest)" > "$PI_SBX_HOME/sandboxes/broken"
+reset_log
+expect_fail "rm refuses when fetch fails" pi_sbx_cmd_rm broken
+expect_fail "rm --preserve refuses when fetch fails" pi_sbx_cmd_rm broken --preserve
+if grep -q ' rm ' "$LOG"; then
+  bad "a failed fetch still called sbx rm"
+else
+  ok "a failed fetch did not call sbx rm"
+fi
+reset_log
+if ( pi_sbx_cmd_rm broken --discard ) >/tmp/pi-sbx-test.out 2>&1; then
+  ok "rm --discard proceeds when fetch fails"
+else
+  bad "rm --discard did not proceed when fetch fails"
+  sed 's/^/     /' /tmp/pi-sbx-test.out
+fi
+
+plain=$HOME_DIR/plain
+make_repo "$plain"
+git clone -q --bare "$plain" "$HOME_DIR/plain.git"
+git -C "$plain" remote add sandbox-plain "$HOME_DIR/plain.git"
+printf 'mode=clone\nrepo=%s\nport=1234\nimage=%s\n' "$plain" "$(pi_sbx_read_digest)" > "$PI_SBX_HOME/sandboxes/plain"
+export PI_SBX_STUB_LS=plain
+export PI_SBX_STUB_MODE=status-fail
+reset_log
+expect_fail "rm refuses when the sandbox worktree cannot be inspected" pi_sbx_cmd_rm plain
+unset PI_SBX_STUB_LS PI_SBX_STUB_MODE
+if grep -q ' rm ' "$LOG"; then
+  bad "an unread worktree still called sbx rm"
+else
+  ok "an unread worktree did not call sbx rm"
 fi
 
 if grep -n -E 'git( -C "[^"]*")? (merge|push|checkout|cherry-pick|switch|reset)( |$)' "$ROOT/shared/scripts/lifecycle.sh" "$ROOT/shared/scripts/setup.sh" "$ROOT/shared/scripts/build.sh"; then

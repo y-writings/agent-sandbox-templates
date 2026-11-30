@@ -75,9 +75,7 @@ pi_sbx_cmd_verify() {
   trap cleanup EXIT
 
   pi_sbx_say "LM Studio on the host"
-  if curl -fsS -m 5 "http://127.0.0.1:${PI_SBX_PORT}/v1/models" | python3 -c 'import json,sys,os
-ids=[m.get("id","") for m in json.load(sys.stdin).get("data",[])]
-sys.exit(0 if os.environ["MODEL"] in ids else 1)' MODEL="$PI_SBX_MODEL"; then
+  if pi_sbx_host_lists_model; then
     pi_sbx_ok "host GET /v1/models lists the configured model"
   else
     pi_sbx_bad "host LM Studio is not serving model $PI_SBX_MODEL on 127.0.0.1:$PI_SBX_PORT"
@@ -100,6 +98,31 @@ sys.exit(0 if os.environ["MODEL"] in ids else 1)' MODEL="$PI_SBX_MODEL"; then
     pi_sbx_warn "verify failed. pi-sbx run will refuse to start pi."
     return 1
   fi
+}
+
+pi_sbx_host_lists_model() {
+  local body
+  body=$(curl -fsS -m 5 "http://127.0.0.1:${PI_SBX_PORT}/v1/models") || return 1
+  pi_sbx_json_lists_model "$body"
+}
+
+pi_sbx_json_lists_model() {
+  printf '%s' "$1" | MODEL="$PI_SBX_MODEL" python3 -c 'import json, os, sys
+ids = [m.get("id", "") for m in json.load(sys.stdin).get("data", [])]
+raise SystemExit(0 if os.environ["MODEL"] in ids else 1)'
+}
+
+pi_sbx_chat_body() {
+  local stream=$1
+  MODEL="$PI_SBX_MODEL" python3 -c 'import json, os, sys
+body = {
+    "model": os.environ["MODEL"],
+    "messages": [{"role": "user", "content": "Reply with: ok"}],
+    "max_tokens": 16,
+}
+if sys.argv[1] == "1":
+    body["stream"] = True
+print(json.dumps(body))' "$stream"
 }
 
 pi_sbx_probe() {
@@ -213,7 +236,7 @@ pi_sbx_check_net() {
   else
     pi_sbx_bad "sandbox could not read /v1/models through host.docker.internal"
   fi
-  body=$(MODEL="$PI_SBX_MODEL" python3 -c 'import json,os; print(json.dumps({"model":os.environ["MODEL"],"messages":[{"role":"user","content":"Reply with: ok"}],"max_tokens":16}))')
+  body=$(pi_sbx_chat_body 0)
   out=$(pi_sbx_probe "$name" POST "http://host.docker.internal:${PI_SBX_PORT}/v1/chat/completions" "$body" 180000 || true)
   printf '%s\n' "$out" | head -n 20 | sed 's/^/     /'
   if printf '%s\n' "$out" | grep -q '^status=200$' && printf '%s\n' "$out" | grep -q '"choices"'; then
@@ -221,7 +244,7 @@ pi_sbx_check_net() {
   else
     pi_sbx_bad "sandbox chat completion did not succeed"
   fi
-  body=$(MODEL="$PI_SBX_MODEL" python3 -c 'import json,os; print(json.dumps({"model":os.environ["MODEL"],"messages":[{"role":"user","content":"Reply with: ok"}],"max_tokens":16,"stream":true}))')
+  body=$(pi_sbx_chat_body 1)
   out=$(pi_sbx_probe "$name" POST "http://host.docker.internal:${PI_SBX_PORT}/v1/chat/completions" "$body" 180000 || true)
   if printf '%s\n' "$out" | grep -q '^status=200$' && printf '%s\n' "$out" | grep -q 'data:'; then
     pi_sbx_ok "sandbox streaming chat returned SSE"

@@ -271,25 +271,40 @@ pi_sbx_cmd_rm() {
   pi_sbx_require_setup
   pi_sbx_load_config
   pi_sbx_need git
-  local repo remote branch
+  local repo remote branch dirty=0 uncollected=0 fetch_ok=1 status_ok=1
   repo=$(pi_sbx_state_value "$name" repo) || pi_sbx_die "no pi-sbx record for $name. Refusing to remove a sandbox this tool did not create. Use sbx rm yourself if that is what you want."
   remote="sandbox-$name"
   if git -C "$repo" remote get-url "$remote" >/dev/null 2>&1; then
-    pi_sbx_ensure_running "$name" || pi_sbx_warn "could not start $name to inspect uncommitted work"
-    if git -C "$repo" fetch "$remote" >/dev/null 2>&1; then
-      :
-    else
-      pi_sbx_warn "fetch failed. Commits inside the sandbox may be invisible from the host."
+    if ! pi_sbx_ensure_running "$name"; then
+      fetch_ok=0
+      status_ok=0
+      pi_sbx_warn "could not start $name, so its commits and worktree were not inspected"
+    elif ! git -C "$repo" fetch "$remote"; then
+      fetch_ok=0
+      pi_sbx_warn "fetch of $remote failed, so newer commits may be invisible"
     fi
+  elif pi_sbx_sandbox_exists "$name"; then
+    fetch_ok=0
+    pi_sbx_warn "sandbox $name has no $remote remote, so its commits cannot be fetched"
   fi
-  local dirty=0 uncollected=0
   if pi_sbx_sandbox_exists "$name"; then
     local status
-    status=$(pi_sbx_sbx exec "$name" -- git -C "$repo" status --porcelain 2>/dev/null || true)
-    if [ -n "$status" ]; then
+    if ! status=$(pi_sbx_sbx exec "$name" -- git -C "$repo" status --porcelain 2>&1); then
+      status_ok=0
+      pi_sbx_warn "could not read git status inside $name"
+      printf '%s\n' "$status" | sed 's/^/   /'
+    elif [ -n "$status" ]; then
       dirty=1
       pi_sbx_warn "uncommitted or untracked work cannot be kept by fetch:"
       printf '%s\n' "$status" | sed 's/^/   /'
+    fi
+  fi
+  if [ "$mode" != "discard" ]; then
+    if [ "$fetch_ok" -eq 0 ]; then
+      pi_sbx_die "refusing to remove $name because its commits could not be fetched. Re-run with --discard only if those commits should be dropped."
+    fi
+    if [ "$status_ok" -eq 0 ]; then
+      pi_sbx_die "refusing to remove $name because its worktree could not be inspected. Re-run with --discard only if uncommitted work should be dropped."
     fi
   fi
   if git -C "$repo" remote get-url "$remote" >/dev/null 2>&1; then
