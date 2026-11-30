@@ -1,7 +1,7 @@
 # Codex CLI
 
-Not built yet. A later template should reuse `shared/` and add only a Codex
-kit.
+Not built yet. A later template should reuse the Go host integration in
+`internal/pisbx/` and add a Codex kit.
 
 Reuse without copying: network rules, the repo secret guard, host-setting
 checks, clone-mode lifecycle, collect, and the verify probe. Do not extend

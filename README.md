@@ -1,3 +1,5 @@
+<!-- markdownlint-configure-file { "MD013": { "tables": false } } -->
+
 # Sandbox templates
 
 pi を Docker Sandboxes (`sbx`) の中で動かし、到達先はホストの LM Studio
@@ -9,14 +11,25 @@ that runs today is pi. It starts the pi coding agent inside a Docker Sandboxes
 microVM and lets that VM talk only to LM Studio on the host. Model ids, repo
 paths, and credentials are local config, not files in git.
 
-The Linux VM that prepared this tree could not boot a microVM. `pi-sbx verify`
-on the Mac Studio is the acceptance run. What was actually executed here is
-recorded in [templates/pi/evidence/linux-vm.txt](templates/pi/evidence/linux-vm.txt).
+Run `pi-sbx verify` on the Mac Studio for microVM acceptance. The original
+template's Linux verification is recorded in
+[templates/pi/evidence/linux-vm.txt](templates/pi/evidence/linux-vm.txt).
 
 ## Quickstart
 
-Install `bin/pi-sbx` on `PATH` (a symlink is enough; the script resolves it).
-On the Mac, with LM Studio serving on `127.0.0.1:1234`:
+Build with Go 1.25 or later from the repository root.
+
+```bash
+go install ./cmd/pi-sbx
+```
+
+Add the Go binary directory to `PATH` (`$GOBIN` or `$(go env GOPATH)/bin`).
+The binary embeds the kit and policy. It runs on macOS and Linux with `sbx`
+and `git` on `PATH`. If you used the Bash version, point the old `pi-sbx`
+symlink at the installed binary. You can keep your existing
+config, verification stamp, and sandbox records.
+
+With LM Studio serving on `127.0.0.1:1234` on the host, run:
 
 ```bash
 pi-sbx setup
@@ -41,8 +54,8 @@ mounted.
 ## Layout
 
 ```text
-bin/pi-sbx                 command
-shared/scripts/            setup, policy, guard, lifecycle, verify, update
+cmd/pi-sbx/                CLI entry point
+internal/pisbx/            setup, policy, guard, lifecycle, verify, update
 shared/policies/           the only network rules
 templates/pi/              schemaVersion 2 kit, digest pin, probe
 templates/opencode/        stub
@@ -57,13 +70,14 @@ None of that is committed.
 
 ## Commands
 
+<!-- prettier-ignore -->
 | Command | What it does |
 | --- | --- |
 | `pi-sbx setup` | Signs in must already have succeeded. Sets the host switches below, initializes deny-all if no preset exists, and may record `model_id` when `/v1/models` lists one id. |
 | `pi-sbx setup --check` | Reads the switches and the preset. Changes nothing. |
 | `pi-sbx setup --set-preset deny-all` | If the preset is not deny-all, runs `sbx policy reset --force` and then `sbx policy init deny-all`. Reset deletes every local rule and stops running sandboxes. |
 | `pi-sbx build` | Renders the kit under `~/.config/pi-sbx/kit` and runs `sbx kit validate --offline`. No sandbox. |
-| `pi-sbx verify` | Creates a throwaway clone-mode sandbox and prints `[PASS]` or `[FAIL]` per check. Writes the stamp only when every check passes. Does not start pi. |
+| `pi-sbx verify [--keep]` | Probes a throwaway clone-mode sandbox and writes the stamp after every check passes. `--keep` keeps the verification files and any sandbox left after an early failure. |
 | `pi-sbx` / `pi-sbx run --name NAME` | Fresh sandbox. Refuses a name that already exists. |
 | `pi-sbx attach NAME` | Reuses a sandbox this tool created in clone mode, after checking policy again. Refuses when that sandbox was created for a different LM Studio port. |
 | `pi-sbx collect NAME` | `git fetch` only, then commits, diffs, and paths that can run on the host. |
@@ -89,6 +103,7 @@ These `sbx settings` apply to every local sandbox, not only pi. `setup` prints
 each effect and then sets it. A daemon restart follows, which drops existing
 sandbox proxy connections.
 
+<!-- prettier-ignore -->
 | Setting | Value | Effect on other sandboxes |
 | --- | --- | --- |
 | `ssh.agentForwardingEnabled` | false | They cannot ask the host SSH agent, including 1Password, to sign. |
@@ -177,16 +192,24 @@ Not protected:
 - An organization policy can allow destinations this tool then refuses to
   start under. It cannot silently widen past a failed `policy check`.
 
+## Tests
+
+Run `go test ./...` for CLI, kit, policy, and lifecycle tests with a simulated
+`sbx` and temporary Git repositories. The tests exercise the guest JavaScript
+probe when Node.js is available. Run `pi-sbx verify` on the target host to
+check real sandbox isolation and LM Studio connectivity.
+
 ## Acceptance
 
+<!-- prettier-ignore -->
 | Check | Status |
 | --- | --- |
 | Clone mode, host worktree and `.git` not writable, secret outside the git root unreadable, host Docker socket not mounted | Needs a Mac run of `pi-sbx verify`. Create flags and the secret guard are unit-tested. |
 | LM Studio `GET /v1/models` and `POST /v1/chat/completions`, including SSE | Needs a Mac run. |
-| GitHub, OpenAI, Anthropic, an arbitrary name, a raw IP, another host port, UDP/53, LM Studio `/api` and `/mcp` | Needs a Mac run. The rules those probes depend on are fixed in `policy.sh` and unit-tested. |
+| GitHub, OpenAI, Anthropic, an arbitrary name, a raw IP, another host port, UDP/53, LM Studio `/api` and `/mcp` | Needs a Mac run. Go tests cover the policy rules those probes depend on. |
 | No host API keys, SSH agent, browser, shared skills, or MCP in the VM | Needs a Mac run. The settings this tool requires were read on sbx 0.54.1; their defaults are the unsafe ones (`ssh.agentForwardingEnabled=true`, `browser.enabled=true`, `skills.defaultMode=readonly`). |
 | Commit in the VM, fetch on the host, host branch unchanged, commit survives stop, `rm` warns, attach refuses another mode, `run` refuses a failed verify, CPU and memory set | Collect, preserve, mode refusal, and the verify stamp are unit-tested. The VM steps need a Mac run. |
-| `sbx kit validate --offline` accepts the rendered kit | Verified on this Linux VM with sbx 0.54.1. Output is in the evidence file. |
+| `sbx kit validate --offline` accepts the rendered kit | PR #1 validated the kit on Linux with sbx 0.54.1. See the evidence file. |
 | Image index digest | Read from the registry on 2026-11-30. Not a statement that a VM booted that image. |
 | `host.docker.internal` is rewritten to `localhost` before policy | Documented by Docker. Not observed from a VM here. verify treats a disagreement between `policy check` and an in-VM probe as a failure. |
 
@@ -267,8 +290,10 @@ this VM did not have.
 
 ## Docs and the CLI this tree follows
 
-Behavior below was checked against sbx 0.54.1 help on this VM, or against the
-Docker page named. Help text is not a substitute for `pi-sbx verify`.
+<!-- markdownlint-disable MD013 -->
+
+PR #1 checked the behavior below against sbx 0.54.1 help or the linked
+Docker documentation. Help text is not a substitute for `pi-sbx verify`.
 
 - Install and the Linux KVM requirement: <https://docs.docker.com/ai/sandboxes/install/>. `sbx --version` printed `sbx version v0.54.1`.
 - Presets, deny-all, and "a kit allow still applies": <https://docs.docker.com/ai/governance/local/>. `sbx policy init --help` lists `deny-all`.
@@ -283,3 +308,5 @@ Docker page named. Help text is not a substitute for `pi-sbx verify`.
 - `sbx exec` starts a stopped sandbox: `sbx exec --help`. Fetch needs a running sandbox, so collect uses `sbx exec -- true`, which runs `true` rather than pi.
 - pi's OpenAI-compatible `models.json`: <https://docs.pi.dev/latest/models>. Settings used here are `defaultProvider`, `defaultModel`, `enableInstallTelemetry`, and `defaultProjectTrust`: <https://docs.pi.dev/latest/settings>.
 - Resource flags: `sbx create --help` documents `--cpus` and `--memory` (minimum 512 MiB, default half of host RAM, clamped to 32 GiB). This tool rejects `0` CPUs and memory outside 512m–32g. Disk is the global `sandbox.disk.dockerVolume` (10g on the VM we read) and is not changed.
+
+<!-- markdownlint-enable MD013 -->

@@ -1,7 +1,7 @@
 # Claude Code
 
-Not built yet. A later template should reuse `shared/` and add only a Claude
-Code kit.
+Not built yet. A later template should reuse the Go host integration in
+`internal/pisbx/` and add a Claude Code kit.
 
 Reuse without copying: network rules, the repo secret guard, host-setting
 checks, clone-mode lifecycle, collect, and the verify probe. Do not extend
