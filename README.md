@@ -128,10 +128,11 @@ approval` prompt:
   engine. Stdio MCP servers are the documented exception that runs on the
   host; create passes `--static-mcp none`, so none are loaded.
 - Outbound TCP is denied unless a rule allows it. The only allows this tool
-  will install are `GET,HEAD localhost:<port>/v1/models` and
-  `POST localhost:<port>/v1/chat/completions`. Guest traffic uses
-  `host.docker.internal`, which the proxy rewrites to `localhost` before the
-  policy match.
+  will accept are `GET,HEAD localhost:<port>/v1/models` and
+  `POST localhost:<port>/v1/chat/completions`. That includes rules added by
+  hand, by a kit, or by approving a prompt. Anything else refuses to start
+  pi. Guest traffic uses `host.docker.internal`, which the proxy rewrites to
+  `localhost` before the policy match.
 - Explicit denies cover LM Studio's `/api/**`, `/mcp`, and the extra `/v1`
   write routes listed in `shared/policies/lmstudio.rules`.
 - UDP stays off unless `feature.udp-egress` is enabled. ICMP is blocked by sbx.
@@ -140,10 +141,9 @@ approval` prompt:
 - SSH agent forwarding, the host browser, clipboard image read, clipboard
   text write, and the shared skills mount are turned off before a sandbox
   is created.
-- pi is not started if the preset has default allows, if an approval-created
-  allow exists, if the kit added an allow, or if `sbx policy check` does not
-  match the decisions above. A failed check on a sandbox this command just
-  created removes that sandbox.
+- pi is not started if any allow is not one of those two LM Studio rules, or
+  if `sbx policy check` does not match the decisions above. A failed check on
+  a sandbox this command just created removes that sandbox.
 - Collect does not merge, check out, cherry-pick, or push. `rm` does not
   delete uncollected commits unless you pass `--preserve` or `--discard`.
 

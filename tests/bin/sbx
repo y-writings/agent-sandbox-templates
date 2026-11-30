@@ -64,7 +64,33 @@ case "${1:-}" in
     case "$sub" in
       init|allow|deny|reset|rm) ;;
       ls)
-        printf '%s\n' "[]"
+        has_name=0
+        for arg in "$@"; do
+          case "$arg" in
+            -*|allow|deny) ;;
+            *) has_name=1 ;;
+          esac
+        done
+        joined="$*"
+        if printf '%s' "$joined" | grep -q 'created-via'; then
+          printf '%s\n' "[]"
+        elif printf '%s' "$joined" | grep -q 'source'; then
+          printf '%s\n' "[]"
+        elif [ "$has_name" -eq 1 ]; then
+          EXTRA="${PI_SBX_STUB_EXTRA_ALLOW:-}" python3 -c 'import json, os
+rules = [
+    {"decision": "allow", "resource": "localhost:1234", "method": "GET,HEAD", "path": "/v1/models"},
+    {"decision": "allow", "resource": "localhost:1234", "method": "POST", "path": "/v1/chat/completions"},
+]
+extra = os.environ.get("EXTRA", "")
+if extra:
+    rules.append({"decision": "allow", "resource": extra})
+print(json.dumps(rules))'
+        elif [ -n "${PI_SBX_STUB_EXTRA_ALLOW:-}" ]; then
+          printf '%s\n' "[{\"decision\":\"allow\",\"resource\":\"${PI_SBX_STUB_EXTRA_ALLOW}\"}]"
+        else
+          printf '%s\n' "[]"
+        fi
         ;;
       check)
         joined="$*"

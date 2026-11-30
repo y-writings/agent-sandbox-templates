@@ -128,6 +128,128 @@ pi_sbx_policy_capture_list() {
   pi_sbx_sbx policy ls "$@" 2>&1 || true
 }
 
+# Read a policy JSON document on stdin. Print ok, empty, extra, incomplete, or unknown.
+# ok means every allow is one of the two localhost rules for this port, and both are present.
+pi_sbx_allow_list_verdict() {
+  local port=$1
+  python3 -c 'import json, sys
+port = sys.argv[1]
+raw = sys.stdin.read().strip()
+try:
+    data = json.loads(raw)
+except Exception:
+    print("unknown")
+    raise SystemExit
+host_keys = {"resource", "resources", "host", "hosts", "destination", "destinations", "pattern", "patterns"}
+method_keys = {"method", "methods"}
+path_keys = {"path", "paths"}
+need = {
+    (frozenset({"GET", "HEAD"}), "/v1/models"),
+    (frozenset({"POST"}), "/v1/chat/completions"),
+}
+
+def as_strings(value):
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, list):
+        out = []
+        for item in value:
+            out.extend(as_strings(item))
+        return out
+    if isinstance(value, dict):
+        for key in ("resource", "host", "pattern", "value", "name"):
+            if key in value:
+                return as_strings(value[key])
+    return []
+
+def find_rules(node):
+    found = []
+    if isinstance(node, dict):
+        hosts = []
+        for key, value in node.items():
+            if key.lower() in host_keys:
+                hosts.extend(as_strings(value))
+        if hosts:
+            methods, paths = [], []
+            for key, value in node.items():
+                if key.lower() in method_keys:
+                    methods.extend(as_strings(value))
+                elif key.lower() in path_keys:
+                    paths.extend(as_strings(value))
+            found.append((hosts, methods, paths))
+        else:
+            for value in node.values():
+                found.extend(find_rules(value))
+    elif isinstance(node, list):
+        for item in node:
+            found.extend(find_rules(item))
+    return found
+
+def methods_of(values):
+    found = set()
+    for value in values:
+        for part in value.replace(" ", "").split(","):
+            if part:
+                found.add(part.upper())
+    return frozenset(found)
+
+def rule_ok(hosts, methods, paths):
+    if not hosts or not methods or not paths:
+        return False
+    if not all(host.lower() == "localhost:" + port for host in hosts):
+        return False
+    method_set = methods_of(methods)
+    return all((method_set, path) in need for path in paths)
+
+def is_empty(node):
+    if isinstance(node, list):
+        return len(node) == 0 or all(is_empty(item) for item in node)
+    if isinstance(node, dict):
+        return len(node) == 0 or all(is_empty(value) for value in node.values())
+    return node in (None, "", False)
+
+rules = find_rules(data)
+if not rules:
+    print("empty" if is_empty(data) else "unknown")
+    raise SystemExit
+if not all(rule_ok(*rule) for rule in rules):
+    print("extra")
+    raise SystemExit
+seen = set()
+for hosts, methods, paths in rules:
+    method_set = methods_of(methods)
+    for path in paths:
+        seen.add((method_set, path))
+print("ok" if need <= seen else "incomplete")
+' "$port"
+}
+
+pi_sbx_assert_no_global_allows() {
+  local raw verdict
+  raw=$(pi_sbx_policy_capture_list --json --wide --decision allow)
+  verdict=$(printf '%s' "$raw" | pi_sbx_allow_list_verdict "$PI_SBX_PORT")
+  case "$verdict" in
+    empty|ok) return 0 ;;
+    *)
+      printf 'ERROR: a network allow is not one of the two LM Studio rules. Rules added by hand apply to every sandbox. Remove them with sbx policy ls --wide --decision allow. Output: %s\n' "$raw" >&2
+      return 1
+      ;;
+  esac
+}
+
+pi_sbx_assert_only_lmstudio_allows() {
+  local name=$1 port=$2 raw verdict
+  raw=$(pi_sbx_policy_capture_list "$name" --json --wide --decision allow)
+  verdict=$(printf '%s' "$raw" | pi_sbx_allow_list_verdict "$port")
+  case "$verdict" in
+    ok) return 0 ;;
+    *)
+      printf 'ERROR: sandbox %s has a network allow other than LM Studio on port %s. Output: %s\n' "$name" "$port" "$raw" >&2
+      return 1
+      ;;
+  esac
+}
+
 pi_sbx_assert_preset() {
   local raw state
   raw=$(pi_sbx_policy_capture_list --json --created-via default --decision allow)
@@ -198,5 +320,6 @@ pi_sbx_assert_sandbox_policy() {
   pi_sbx_policy_expect deny network --sandbox "$name" "localhost:22" || { printf 'ERROR: host port 22 is not denied; pi will not start\n' >&2; return 1; }
   pi_sbx_policy_expect deny network --sandbox "$name" "localhost:${other}" || { printf 'ERROR: a host port other than LM Studio is not denied; pi will not start\n' >&2; return 1; }
   pi_sbx_policy_expect deny network --protocol udp --sandbox "$name" 8.8.8.8:53 || { printf 'ERROR: UDP/53 is not denied; pi will not start\n' >&2; return 1; }
-  pi_sbx_assert_no_extra_allows "$name"
+  pi_sbx_assert_no_extra_allows "$name" || return 1
+  pi_sbx_assert_only_lmstudio_allows "$name" "$port"
 }

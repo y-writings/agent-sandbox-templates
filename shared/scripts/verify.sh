@@ -38,6 +38,13 @@ pi_sbx_cmd_verify() {
     pi_sbx_summary
     return 1
   fi
+  if pi_sbx_assert_no_global_allows; then
+    pi_sbx_ok "no hand-added network allow exists outside the LM Studio rules"
+  else
+    pi_sbx_bad "a network allow exists outside the LM Studio rules"
+    pi_sbx_summary
+    return 1
+  fi
 
   local work repo secret name branch_before
   work=$(mktemp -d "$PI_SBX_HOME/verify.XXXXXX")

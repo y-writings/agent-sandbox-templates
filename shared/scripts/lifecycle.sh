@@ -17,7 +17,7 @@ pi_sbx_cmd_run() {
       *) pi_sbx_die "unknown run argument: $1" ;;
     esac
   done
-  pi_sbx_prepare_run
+  pi_sbx_prepare_run || return 1
   if [ -z "$name" ]; then
     name=$(pi_sbx_new_name)
   fi
@@ -25,17 +25,17 @@ pi_sbx_cmd_run() {
   if pi_sbx_sandbox_exists "$name"; then
     pi_sbx_die "sandbox $name already exists. pi-sbx run always creates a fresh sandbox. Reuse it with: pi-sbx attach $name"
   fi
-  pi_sbx_create_sandbox "$name" "$PI_SBX_REPO"
+  pi_sbx_create_sandbox "$name" "$PI_SBX_REPO" || return 1
   pi_sbx_start_pi "$name"
 }
 
 pi_sbx_cmd_attach() {
   local name=${1:-}
   [ -n "$name" ] || pi_sbx_die "usage: pi-sbx attach NAME"
-  pi_sbx_prepare_run
-  pi_sbx_attach_checks "$name"
-  pi_sbx_apply_policy "$name" "$PI_SBX_PORT"
-  pi_sbx_assert_sandbox_policy "$name" "$PI_SBX_PORT"
+  pi_sbx_prepare_run || return 1
+  pi_sbx_attach_checks "$name" || return 1
+  pi_sbx_apply_policy "$name" "$PI_SBX_PORT" || return 1
+  pi_sbx_assert_sandbox_policy "$name" "$PI_SBX_PORT" || return 1
   pi_sbx_start_pi "$name"
 }
 
@@ -47,8 +47,9 @@ pi_sbx_prepare_run() {
   [ -f "$(pi_sbx_rendered_kit)/spec.yaml" ] || pi_sbx_die "no rendered kit. Run: pi-sbx build"
   [ -f "$(pi_sbx_rendered_kit)/files/home/.pi/agent/models.json" ] || pi_sbx_die "rendered kit has no models.json. Run: pi-sbx build"
   pi_sbx_require_stamp
-  pi_sbx_assert_host_settings
-  pi_sbx_assert_preset
+  pi_sbx_assert_host_settings || return 1
+  pi_sbx_assert_preset || return 1
+  pi_sbx_assert_no_global_allows || return 1
   pi_sbx_guard_repo "$PI_SBX_REPO"
 }
 

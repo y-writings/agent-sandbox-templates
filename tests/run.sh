@@ -182,6 +182,19 @@ if pi_sbx_json_lists_model '{"data":[{"id":"test-model"}]}'; then
 else
   bad "model check did not see the configured id"
 fi
+verdict=$(printf '%s' '[{"decision":"allow","resource":"pypi.org"}]' | pi_sbx_allow_list_verdict 1234)
+if [ "$verdict" = "extra" ]; then
+  ok "a hand-added allow is not treated as an LM Studio rule"
+else
+  bad "hand-added allow verdict was $verdict"
+fi
+export PI_SBX_STUB_EXTRA_ALLOW=pypi.org
+if pi_sbx_assert_no_global_allows >/tmp/pi-sbx-test.out 2>&1; then
+  bad "global allow check accepted pypi.org"
+else
+  ok "a hand-added global allow is rejected"
+fi
+unset PI_SBX_STUB_EXTRA_ALLOW
 stream_body=$(pi_sbx_chat_body 1)
 if printf '%s' "$stream_body" | python3 -c 'import json,sys; d=json.load(sys.stdin); raise SystemExit(0 if d.get("stream") is True and d.get("model")=="test-model" else 1)'; then
   ok "streaming probe body is valid JSON with stream true"
@@ -298,6 +311,16 @@ if grep -q -- '--clone' "$LOG" && grep -q -- '--skills off' "$LOG" && grep -q --
 else
   bad "create flags were not the locked-down set"
   sed 's/^/     /' "$LOG"
+fi
+export PI_SBX_STUB_EXTRA_ALLOW=pypi.org
+reset_log
+expect_fail "run refuses a hand-added network allow" pi_sbx_cmd_run --name extraallow
+unset PI_SBX_STUB_EXTRA_ALLOW
+if grep -q -- '--clone' "$LOG"; then
+  bad "run created a sandbox while a hand-added allow existed"
+  sed 's/^/     /' "$LOG"
+else
+  ok "run did not create a sandbox while a hand-added allow existed"
 fi
 
 printf 'env\n' > "$clean/.env"
