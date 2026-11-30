@@ -59,8 +59,8 @@ pi_sbx_cmd_verify() {
   pi_sbx_guard_repo "$repo"
   pi_sbx_ok "verify repo passed the secret guard"
 
-  # Invoked by the EXIT trap below.
-  # shellcheck disable=SC2317
+  # Invoked by the EXIT trap below. ShellCheck 0.9 calls this SC2317; 0.11 calls it SC2329.
+  # shellcheck disable=SC2317,SC2329
   cleanup() {
     if [ "${PI_SBX_VERIFY_KEEP:-0}" -eq 0 ]; then
       if [ -n "${PI_SBX_VERIFY_NAME:-}" ]; then
