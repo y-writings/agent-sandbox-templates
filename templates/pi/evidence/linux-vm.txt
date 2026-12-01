@@ -1,0 +1,48 @@
+Linux VM notes, 2026-11-30. This machine is not the Mac Studio.
+
+sbx version v0.54.1 3df896d5784200e8dfe6dca28ebd7102fe064169
+Installed package: docker-sbx 0.54.1-1~ubuntu.24.04~noble
+/dev/kvm is crw-rw---- root:103, and the user is not in that group.
+Nested virtualization is enabled (kvm_intel nested=Y). The user cannot open /dev/kvm.
+
+Signed-out behavior, captured with the installed CLI:
+  sbx --no-input policy ls
+    error: global network policy has not been initialized
+    try: sbx policy init <allow-all|balanced|deny-all>
+  sbx --no-input settings get clipboard.imagePaste --json
+    error: request failed: 503 Service Unavailable: administrator settings are
+    unavailable; if you are not signed in, run 'sbx login', then retry
+  sbx --no-input policy init deny-all
+    Initialized global network policy deny-all
+  After that, sbx policy ls returned: error: not signed in to Docker
+  sbx --no-input policy reset --force then restored the uninitialized state.
+  No sandbox was created.
+
+Settings read while signed out (sbx settings get --json), defaults:
+  ssh.agentForwardingEnabled = true
+  browser.enabled = true
+  skills.defaultMode = readonly
+  model.server.enabled = true
+  telemetry.disabled = false
+  diagnostics.autoUpload = ""
+  clipboard.textCopy = false
+  clone.legacyTcpRemote = false
+  feature.udp-egress = {"enabled": false, ...}
+  sandbox.disk.dockerVolume = 10g
+
+Registry HEAD of docker.io/sbx/pi-image:latest on 2026-11-30:
+  Docker-Content-Digest: sha256:79628d2d07a0746c38e62cff301826a4c3dbe6c98c8366d8309617520c60d668
+  Content-Type: application/vnd.oci.image.index.v1+json
+
+Rendered kit, then the real CLI:
+  /usr/bin/sbx kit validate --offline <rendered kit>
+  ✓ <kit> — valid (directory)
+  exit 0
+
+shellcheck -x bin/pi-sbx shared/scripts/*.sh tests/bin/sbx tests/run.sh
+  exit 0
+bash tests/run.sh
+  42 pass, 0 fail
+
+Not run here: sbx login, sbx create, a microVM, LM Studio, or any acceptance
+probe from inside a sandbox. pi-sbx verify is the command that does those.

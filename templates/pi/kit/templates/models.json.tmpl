@@ -1,0 +1,20 @@
+{
+  "providers": {
+    "lmstudio": {
+      "name": "LM Studio (host)",
+      "baseUrl": "http://host.docker.internal:__PORT__/v1",
+      "api": "openai-completions",
+      "apiKey": "lm-studio",
+      "models": [
+        {
+          "id": "__MODEL_ID__",
+          "name": "__MODEL_ID__",
+          "reasoning": false,
+          "input": ["text"],
+          "contextWindow": __CONTEXT_WINDOW__,
+          "maxTokens": __MAX_TOKENS__
+        }
+      ]
+    }
+  }
+}

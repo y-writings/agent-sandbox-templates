@@ -1,0 +1,264 @@
+package pisbx
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	assets "github.com/y-writings/agent-sandbox-templates"
+)
+
+func TestConfig(t *testing.T) {
+	t.Setenv("HOME", "/home/example")
+	cfg, err := parseConfig("# settings\nrepo='~/work with spaces'\nmodel_id=local/model:v1+quant\ncontext_window=8192\nmax_tokens=256\nmemory=512m")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (config{repo: "/home/example/work with spaces", port: "1234", model: "local/model:v1+quant", memory: "512m", cpus: 4, contextWindow: 8192, maxTokens: 256}); cfg != want {
+		t.Fatalf("parsed config %#v, want %#v", cfg, want)
+	}
+	for _, invalid := range []string{
+		"allow_hosts=github.com", "rep o=/checkout", "repo=relative", "repo=/x\x00z", "cpus=0", "cpus=33",
+		"model_id=$(id)", "model_id=bad model", "model_id=foo`id`", "lmstudio_port=65536", "lmstudio_port=-1",
+		"lmstudio_port=0", "memory=64g", "memory=511m", "context_window=2000001", "max_tokens=200001",
+		"context_window=8\nmax_tokens=9", "repo=/x\r\n",
+	} {
+		t.Run(invalid, func(t *testing.T) {
+			if _, err := parseConfig(invalid); err == nil {
+				t.Fatalf("accepted invalid config %q", invalid)
+			}
+		})
+	}
+}
+
+func TestStateHomePrecedence(t *testing.T) {
+	t.Setenv("HOME", "/home/example")
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("PI_SBX_HOME", "")
+	for _, tt := range []struct {
+		env, value, want string
+	}{
+		{"HOME", "/home/example", "/home/example/.config/pi-sbx"},
+		{"XDG_CONFIG_HOME", "/config", "/config/pi-sbx"},
+		{"PI_SBX_HOME", "/local/state", "/local/state"},
+	} {
+		t.Setenv(tt.env, tt.value)
+		got, err := stateHome()
+		if err != nil || got != tt.want {
+			t.Fatalf("stateHome() = %s, %v; want %s", got, err, tt.want)
+		}
+	}
+}
+
+func TestPolicyRulesAndAllowList(t *testing.T) {
+	raw, err := assets.Pi.ReadFile(policyFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rules, err := readRules(string(raw), "1234")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var allows []policyRule
+	for _, rule := range rules {
+		if rule.decision == "allow" {
+			allows = append(allows, rule)
+		}
+	}
+	if !slices.Equal(allows, []policyRule{{"allow", "localhost:1234", modelsRoute}, {"allow", "localhost:1234", chatRoute}}) {
+		t.Fatalf("unexpected allows: %v", allows)
+	}
+	for _, extra := range []string{
+		"allow github.com:443 GET,HEAD /v1/models",
+		"allow localhost:1234 GET /v1/admin",
+		"allow localhost:1234 ANY /**",
+	} {
+		if _, err := readRules(string(raw)+extra, "1234"); err == nil {
+			t.Errorf("accepted extra rule %q", extra)
+		}
+	}
+
+	const model = `{"decision":"allow","hosts":["localhost:1234"],"methods":["HEAD","GET"],"paths":["/v1/models"]}`
+	const chat = `{"decision":"allow","resource":{"pattern":"localhost:1234"},"method":"POST","path":"/v1/chat/completions"}`
+	both := model + "," + chat
+	for _, tt := range []struct {
+		raw         string
+		requireBoth bool
+		valid       bool
+	}{
+		{`{"rules":[` + both + `],"count":2}`, true, true},
+		{"[]", false, true},
+		{"[]", true, false},
+		{"[" + model + "]", true, false},
+		{"[" + model + "]", false, false},
+		{"[" + both + `,{"resource":"pypi.org"}]`, true, false},
+		{"[" + both + `,{"decision":"allow"}]`, true, false},
+		{"[" + both + `,{"resource":["localhost:1234","pypi.org"],"method":"POST","path":"/v1/chat/completions"}]`, true, false},
+		{"[" + both + `,{"resource":"localhost:5678","method":"POST","path":"/v1/chat/completions"}]`, true, false},
+		{"[" + both + `,{"rule":{"host":"pypi.org"}}]`, true, false},
+		{`{"rules":[` + both + `],"count":2,"extra":"pypi.org"}`, true, false},
+		{`{"rules":[` + both + `],"count":3}`, true, false},
+		{`{"data":[` + both + `]}`, true, false},
+		{`{"rules":[],"unknown":false}`, false, false},
+		{"[" + both + `,{"resource":"localhost:1234","method":"POST","path":"/v1/chat/completions","extra":"pypi.org"}]`, true, false},
+		{"[" + both + `,{"resource":{"pattern":"localhost:1234","other":"pypi.org"},"method":"POST","path":"/v1/chat/completions"}]`, true, false},
+		{"access denied", false, false},
+	} {
+		if got := matchesAllowList([]byte(tt.raw), "1234", tt.requireBoth); got != tt.valid {
+			t.Errorf("matchesAllowList(%q, %t) = %t; want %t", tt.raw, tt.requireBoth, got, tt.valid)
+		}
+	}
+}
+
+func TestPolicyDecisionsMustBeExplicitAndConsistent(t *testing.T) {
+	for raw, want := range map[string]string{
+		`{"allowed":true}`:                     "allow",
+		`{"action":"blocked","allowed":false}`: "deny",
+		`{"decision":"allow","allowed":false}`: "",
+		`{"allowed":"false"}`:                  "",
+		`{"error":"access was denied"}`:        "",
+		"permission denied":                    "",
+	} {
+		if got := parseDecision([]byte(raw)); got != want {
+			t.Errorf("parseDecision(%q) = %q; want %q", raw, got, want)
+		}
+	}
+}
+
+func TestRepoGuard(t *testing.T) {
+	a, _, _ := newTestApp(t)
+	repo := makeTestRepo(t)
+	if err := a.guardRepo(repo); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(repo, "link")
+	for _, target := range []string{"/tmp/something", "../outside", "var/run/docker.sock"} {
+		if err := os.Symlink(target, link); err != nil {
+			t.Fatal(err)
+		}
+		requireError(t, a.guardRepo(repo), "symlink")
+		if err := os.Remove(link); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink("missing/but-inside", link); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.guardRepo(repo); err != nil {
+		t.Fatalf("guard rejected an internal dangling link: %v", err)
+	}
+	configPath := filepath.Join(repo, ".git", "config")
+	origin, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secret := "ghp_" + strings.Repeat("a", 36)
+	putFile(t, configPath, string(origin)+"\n[remote \"origin\"]\nurl = https://example:"+secret+"@github.com/origin/repo.git\n")
+	err = a.guardRepo(repo)
+	requireError(t, err, "credential material")
+	if strings.Contains(err.Error(), secret) {
+		t.Fatal("guard disclosed a token")
+	}
+	putFile(t, configPath, string(origin))
+	// Git's human-readable path output quotes this filename. The guard uses NUL-delimited paths.
+	path := filepath.Join(repo, "日本語", ".env")
+	putFile(t, path, "example")
+	testGit(t, repo, "add", ".")
+	testGit(t, repo, "commit", "-qm", "add example")
+	testGit(t, repo, "rm", "-q", path)
+	testGit(t, repo, "commit", "-qm", "remove example")
+	requireError(t, a.guardRepo(repo), "git history contains a secret-looking path")
+}
+
+func TestGuestProbeKeepsCompleteModelResponse(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node is needed only to exercise the in-sandbox JavaScript probe")
+	}
+	response := `{"data":[` + strings.Repeat(`{"id":"padding-model"},`, 80) + modelResponse[len(`{"data":[`):]
+	port := lmPortWithResponse(t, response)
+	path := filepath.Join(t.TempDir(), "probe.js")
+	raw, err := assets.Pi.ReadFile(kitSource + "/files/home/pi-sbx-probe.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	putFile(t, path, string(raw))
+	output, err := exec.Command(node, path, "GET", "http://127.0.0.1:"+port+"/v1/models", "", "5000").CombinedOutput()
+	if err != nil {
+		t.Fatalf("probe: %v\n%s", err, output)
+	}
+	status, body := probeResponse(string(output))
+	ids, err := parseModelIDs([]byte(body))
+	if status != 200 || err != nil || !slices.Contains(ids, "test-model") {
+		t.Fatalf("probe result did not include the model: %d %v %v", status, ids, err)
+	}
+	if !json.Valid([]byte(chatBody("test-model", true))) || !strings.Contains(chatBody("test-model", true), `"stream":true`) {
+		t.Fatal("streaming request is not valid JSON with stream=true")
+	}
+}
+
+type transportFunc func(*http.Request) (*http.Response, error)
+
+func (roundTrip transportFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return roundTrip(req)
+}
+
+func TestRegistryDigestRequiresValidIndex(t *testing.T) {
+	want := "sha256:" + strings.Repeat("a", 64)
+	for _, tt := range []struct {
+		name, digest, mediaType string
+		valid                   bool
+	}{
+		{"oci index", want, ociIndex, true},
+		{"docker manifest list", want, dockerList, true},
+		{"single manifest", want, "application/vnd.oci.image.manifest.v1+json", false},
+		{"non-hex digest", "sha256:" + strings.Repeat("z", 64), ociIndex, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			client := &http.Client{Transport: transportFunc(func(req *http.Request) (*http.Response, error) {
+				response := &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: http.NoBody}
+				switch req.URL.Host {
+				case "auth.docker.io":
+					if req.URL.Scheme != "https" || req.URL.Path != "/token" || req.URL.Query().Get("scope") != "repository:sbx/pi-image:pull" {
+						t.Fatalf("unexpected token request: %s", req.URL)
+					}
+					response.Body = io.NopCloser(bytes.NewBufferString(`{"token":"mock"}`))
+				case "registry-1.docker.io":
+					if req.Method != "HEAD" || req.URL.Scheme != "https" || req.URL.Path != "/v2/sbx/pi-image/manifests/latest" ||
+						req.Header.Get("Authorization") != "Bearer mock" || !strings.Contains(req.Header.Get("Accept"), ociIndex) {
+						t.Fatalf("unexpected manifest request: %s %s", req.Method, req.URL)
+					}
+					response.Header.Set("Content-Type", tt.mediaType)
+					response.Header.Set("Docker-Content-Digest", tt.digest)
+				default:
+					return nil, errors.New("unexpected registry host")
+				}
+				return response, nil
+			})}
+			digest, err := registryDigest(context.Background(), client)
+			if tt.valid && (digest != want || err != nil) || !tt.valid && err == nil {
+				t.Fatalf("registryDigest() = %q, %v", digest, err)
+			}
+		})
+	}
+}
+
+func TestLaunchFromClosedTTYRequiresTerminal(t *testing.T) {
+	file, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	if isTerminal(file) {
+		t.Fatal("accepted a non-terminal character device")
+	}
+}

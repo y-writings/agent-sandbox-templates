@@ -1,0 +1,16 @@
+# Sandbox-scoped LM Studio rules. Host is localhost because sbx rewrites
+# host.docker.internal to localhost before policy. See
+# https://docs.docker.com/ai/sandboxes/workflows/development/
+# Local config cannot add rules. The Go policy check rejects any allow that is not
+# one of the two allow lines below, and any host other than localhost:PORT.
+allow localhost:__PORT__ GET,HEAD /v1/models
+allow localhost:__PORT__ POST /v1/chat/completions
+deny localhost:__PORT__ POST /v1/models
+deny localhost:__PORT__ POST /v1/completions
+deny localhost:__PORT__ POST /v1/embeddings
+deny localhost:__PORT__ POST /v1/responses
+deny localhost:__PORT__ ANY /api/**
+deny localhost:__PORT__ ANY /mcp
+deny localhost:__PORT__ ANY /mcp/**
+deny localhost:__PORT__ ANY /v1/mcp
+deny localhost:__PORT__ ANY /v1/mcp/**
