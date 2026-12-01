@@ -87,51 +87,6 @@ func (a *app) applyPolicy(name, port string) error {
 	return nil
 }
 
-func treeEmpty(value any) bool {
-	switch value := value.(type) {
-	case nil:
-		return true
-	case bool:
-		return !value
-	case float64:
-		return value == 0
-	case string:
-		return value == ""
-	case []any:
-		for _, child := range value {
-			if !treeEmpty(child) {
-				return false
-			}
-		}
-		return true
-	case map[string]any:
-		for _, child := range value {
-			if !treeEmpty(child) {
-				return false
-			}
-		}
-		return true
-	default:
-		return false
-	}
-}
-
-func hasAllow(value any) bool {
-	switch value := value.(type) {
-	case string:
-		return strings.EqualFold(value, "allow")
-	case []any:
-		return slices.ContainsFunc(value, hasAllow)
-	case map[string]any:
-		for _, child := range value {
-			if hasAllow(child) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 func (a *app) preset() (string, error) {
 	raw, err := a.sbxOutput("policy", "ls", "--json", "--created-via", "default", "--decision", "allow")
 	if err != nil {
@@ -141,14 +96,12 @@ func (a *app) preset() (string, error) {
 		}
 		return "", fmt.Errorf("cannot prove the global preset is deny-all: %w", err)
 	}
-	var data any
-	if json.Unmarshal(raw, &data) == nil {
-		if treeEmpty(data) {
+	rows, ok := policyRows(raw)
+	if ok {
+		if len(rows) == 0 {
 			return "empty", nil
 		}
-		if hasAllow(data) {
-			return "allows", nil
-		}
+		return "allows", nil
 	}
 	return "", fmt.Errorf("cannot prove the global preset is deny-all. Output: %s", raw)
 }
@@ -184,29 +137,58 @@ func (a *app) checkAllowList(name, port string) error {
 }
 
 func matchesAllowList(raw []byte, port string, requireBoth bool) bool {
-	var data any
-	if json.Unmarshal(raw, &data) != nil {
+	rows, ok := policyRows(raw)
+	if !ok {
 		return false
 	}
 	seen := make(map[route]bool)
-	if !collectAllows(data, "localhost:"+port, seen) {
-		return false
+	for _, row := range rows {
+		if !collectAllows(row, "localhost:"+port, seen) {
+			return false
+		}
 	}
-	return seen[modelsRoute] && seen[chatRoute] || !requireBoth && treeEmpty(data)
+	return seen[modelsRoute] && seen[chatRoute] || !requireBoth && len(rows) == 0
+}
+
+// policyRows accepts only the JSON shapes covered by fixtures. An unfamiliar
+// shape must block startup until it has been checked against sbx output.
+func policyRows(raw []byte) ([]any, bool) {
+	var data any
+	if json.Unmarshal(raw, &data) != nil {
+		return nil, false
+	}
+	switch value := data.(type) {
+	case []any:
+		return value, true
+	case map[string]any:
+		if len(value) < 1 || len(value) > 2 {
+			return nil, false
+		}
+		for key := range value {
+			if key != "rules" && key != "count" {
+				return nil, false
+			}
+		}
+		rows, ok := value["rules"].([]any)
+		if !ok {
+			return nil, false
+		}
+		if count, exists := value["count"]; exists {
+			n, ok := count.(float64)
+			if !ok || n != float64(len(rows)) {
+				return nil, false
+			}
+		}
+		return rows, true
+	default:
+		return nil, false
+	}
 }
 
 func collectAllows(value any, host string, seen map[route]bool) bool {
 	switch value := value.(type) {
-	case []any:
-		for _, child := range value {
-			if !collectAllows(child, host, seen) {
-				return false
-			}
-		}
-		return true
 	case map[string]any:
 		var hosts, methods, paths []string
-		var fields, nested bool
 		for key, child := range value {
 			var field *[]string
 			switch strings.ToLower(key) {
@@ -220,27 +202,16 @@ func collectAllows(value any, host string, seen map[route]bool) bool {
 				if decision, ok := child.(string); !ok || !strings.EqualFold(decision, "allow") {
 					return false
 				}
-				fields = true
 			default:
-				switch child.(type) {
-				case map[string]any, []any:
-					if !collectAllows(child, host, seen) {
-						return false
-					}
-					nested = true
-				}
+				return false
 			}
 			if field != nil {
-				fields = true
 				values, ok := ruleStrings(child)
 				if !ok {
 					return false
 				}
 				*field = append(*field, values...)
 			}
-		}
-		if !fields {
-			return nested || treeEmpty(value)
 		}
 		if len(hosts) == 0 || len(methods) == 0 || len(paths) == 0 {
 			return false
@@ -271,7 +242,7 @@ func collectAllows(value any, host string, seen map[route]bool) bool {
 		}
 		return true
 	default:
-		return treeEmpty(value)
+		return false
 	}
 }
 
@@ -291,14 +262,17 @@ func ruleStrings(value any) ([]string, bool) {
 		return result, len(result) > 0
 	case map[string]any:
 		var result []string
-		for _, key := range []string{"resource", "host", "pattern", "value", "name"} {
-			if child, ok := value[key]; ok {
-				values, ok := ruleStrings(child)
-				if !ok {
-					return nil, false
-				}
-				result = append(result, values...)
+		for key, child := range value {
+			switch key {
+			case "resource", "host", "pattern", "value", "name":
+			default:
+				return nil, false
 			}
+			values, ok := ruleStrings(child)
+			if !ok {
+				return nil, false
+			}
+			result = append(result, values...)
 		}
 		return result, len(result) > 0
 	default:
@@ -395,8 +369,8 @@ func (a *app) checkSandboxPolicy(name, port string) error {
 		if err != nil {
 			return err
 		}
-		var data any
-		if json.Unmarshal(raw, &data) != nil || !treeEmpty(data) {
+		rows, ok := policyRows(raw)
+		if !ok || len(rows) != 0 {
 			return fmt.Errorf("cannot rule out a network allow from %s for sandbox %s. Output: %s", filter[1], name, raw)
 		}
 	}

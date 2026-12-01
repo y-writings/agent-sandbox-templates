@@ -105,6 +105,12 @@ func TestPolicyRulesAndAllowList(t *testing.T) {
 		{"[" + both + `,{"resource":["localhost:1234","pypi.org"],"method":"POST","path":"/v1/chat/completions"}]`, true, false},
 		{"[" + both + `,{"resource":"localhost:5678","method":"POST","path":"/v1/chat/completions"}]`, true, false},
 		{"[" + both + `,{"rule":{"host":"pypi.org"}}]`, true, false},
+		{`{"rules":[` + both + `],"count":2,"extra":"pypi.org"}`, true, false},
+		{`{"rules":[` + both + `],"count":3}`, true, false},
+		{`{"data":[` + both + `]}`, true, false},
+		{`{"rules":[],"unknown":false}`, false, false},
+		{"[" + both + `,{"resource":"localhost:1234","method":"POST","path":"/v1/chat/completions","extra":"pypi.org"}]`, true, false},
+		{"[" + both + `,{"resource":{"pattern":"localhost:1234","other":"pypi.org"},"method":"POST","path":"/v1/chat/completions"}]`, true, false},
 		{"access denied", false, false},
 	} {
 		if got := matchesAllowList([]byte(tt.raw), "1234", tt.requireBoth); got != tt.valid {
