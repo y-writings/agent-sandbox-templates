@@ -319,6 +319,12 @@ func parseDecision(raw []byte) string {
 				}
 			}
 		}
+		if key == "action" && parsed == "" {
+			if _, ok := value.(string); ok {
+				// sbx also uses action for request types such as http:request:get.
+				continue
+			}
+		}
 		if parsed == "" || decision != "" && decision != parsed {
 			return ""
 		}
