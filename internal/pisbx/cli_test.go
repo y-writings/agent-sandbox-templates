@@ -127,6 +127,10 @@ func (s *fakeSBX) run(ctx context.Context, stdin io.Reader, out, stderr io.Write
 func (s *fakeSBX) policy(out, stderr io.Writer, args []string) error {
 	switch args[0] {
 	case "ls":
+		kindAt := slices.Index(args, "--type")
+		if kindAt < 0 || kindAt+1 >= len(args) || args[kindAt+1] != "network" && args[kindAt+1] != "http" {
+			return errors.New("policy ls must filter network or http rules")
+		}
 		if s.malformedPolicy {
 			fmt.Fprintln(out, "permission denied")
 			return nil
@@ -140,7 +144,7 @@ func (s *fakeSBX) policy(out, stderr io.Writer, args []string) error {
 			fmt.Fprintln(out, `[{"decision":"allow","resource":"pypi.org"}]`)
 			return nil
 		}
-		if slices.Contains(args, "--wide") && !strings.HasPrefix(args[1], "--") {
+		if slices.Contains(args, "--wide") && !strings.HasPrefix(args[1], "--") && args[kindAt+1] == "http" {
 			port := "1234"
 			for _, call := range s.calls {
 				if index := slices.Index(call, "--sandbox"); index >= 0 && slices.Contains(call, "--path") {
@@ -392,7 +396,7 @@ func TestBuildAndRunFailClosed(t *testing.T) {
 	requireError(t, a.execute([]string{"run", "--name", "test-run"}), "browser.enabled")
 	fake.driftedBrowser = false
 	fake.allowExtra = true
-	requireError(t, a.execute([]string{"run", "--name", "test-run"}), "every allow")
+	requireError(t, a.execute([]string{"run", "--name", "test-run"}), "whole-destination network allows")
 	fake.allowExtra = false
 	fake.malformedPolicy = true
 	requireError(t, a.execute([]string{"run", "--name", "test-run"}), "cannot prove")
@@ -528,6 +532,29 @@ func TestRemoveFetchFailureRequiresExplicitDiscard(t *testing.T) {
 	}
 	if !fake.called("rm") || !missingFile(a.statePath("broken")) {
 		t.Fatal("explicit discard did not remove sandbox and record")
+	}
+}
+
+func TestSafeRemovalRejectsDetachedGuestHead(t *testing.T) {
+	a, fake, _ := newTestApp(t)
+	host := makeTestRepo(t)
+	guest := t.TempDir()
+	testGit(t, host, "clone", "-q", host, guest)
+	testGit(t, guest, "checkout", "--detach", "-q")
+	testGit(t, guest, "commit", "--allow-empty", "-qm", "detached work")
+	testGit(t, host, "remote", "add", "sandbox-detached", guest)
+	putConfig(t, a, host, "1234")
+	putFile(t, a.statePath("detached"), "mode=clone\nrepo="+host+"\nport=1234\n")
+	fake.sandboxes["detached"] = guest
+
+	for _, args := range [][]string{{"collect", "detached"}, {"rm", "detached"}, {"rm", "detached", "--preserve"}} {
+		requireError(t, a.execute(args), "detached or unreadable HEAD")
+	}
+	if fake.called("rm") {
+		t.Fatal("safe removal deleted a detached guest commit")
+	}
+	if err := a.execute([]string{"rm", "detached", "--discard"}); err != nil {
+		t.Fatal(err)
 	}
 }
 

@@ -48,6 +48,14 @@ func (a *app) sandboxStatus(name, repo string) ([]byte, error) {
 	return a.sbxOutput("exec", name, "--", "git", "-C", repo, "status", "--porcelain")
 }
 
+func (a *app) sandboxBranch(name, repo string) error {
+	raw, err := a.sbxOutput("exec", name, "--", "git", "-C", repo, "symbolic-ref", "-q", "HEAD")
+	if err != nil || !strings.HasPrefix(strings.TrimSpace(string(raw)), "refs/heads/") {
+		return fmt.Errorf("sandbox %s has a detached or unreadable HEAD; create a branch inside the sandbox before collect or safe removal", name)
+	}
+	return nil
+}
+
 func (a *app) fetchSandbox(name, repo, remote string) error {
 	// sbx exec starts a stopped sandbox. The kit entrypoint is sleep.
 	if err := a.sbx("exec", name, "--", "true"); err != nil {
@@ -67,6 +75,9 @@ func (a *app) collect(name string) error {
 	}
 	a.say("fetch %s", remote)
 	if err := a.fetchSandbox(name, repo, remote); err != nil {
+		return err
+	}
+	if err := a.sandboxBranch(name, repo); err != nil {
 		return err
 	}
 	raw, err := a.gitOutput(repo, "branch", "-r", "--list", remote+"/*")
@@ -243,6 +254,9 @@ func (a *app) inspectWork(name, repo, remote string) ([]remoteBranch, error) {
 	if len(status) != 0 {
 		a.show(status)
 		return nil, fmt.Errorf("refusing to remove %s while it has uncommitted work. Commit inside the sandbox and collect, or use --discard", name)
+	}
+	if err := a.sandboxBranch(name, repo); err != nil {
+		return nil, err
 	}
 	return a.uncollected(repo, remote)
 }

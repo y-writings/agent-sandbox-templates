@@ -88,22 +88,24 @@ func (a *app) applyPolicy(name, port string) error {
 }
 
 func (a *app) preset() (string, error) {
-	raw, err := a.sbxOutput("policy", "ls", "--json", "--created-via", "default", "--decision", "allow")
-	if err != nil {
-		if strings.Contains(err.Error(), "global network policy has not been initialized") ||
-			strings.Contains(string(raw), "global network policy has not been initialized") {
-			return "uninitialized", nil
+	for _, kind := range []string{"network", "http"} {
+		raw, err := a.sbxOutput("policy", "ls", "--json", "--type", kind, "--created-via", "default", "--decision", "allow")
+		if err != nil {
+			if strings.Contains(err.Error(), "global network policy has not been initialized") ||
+				strings.Contains(string(raw), "global network policy has not been initialized") {
+				return "uninitialized", nil
+			}
+			return "", fmt.Errorf("cannot prove the global preset is deny-all: %w", err)
 		}
-		return "", fmt.Errorf("cannot prove the global preset is deny-all: %w", err)
-	}
-	rows, ok := policyRows(raw)
-	if ok {
-		if len(rows) == 0 {
-			return "empty", nil
+		rows, ok := policyRows(raw)
+		if !ok {
+			return "", fmt.Errorf("cannot prove the global preset is deny-all. Output: %s", raw)
 		}
-		return "allows", nil
+		if len(rows) != 0 {
+			return "allows", nil
+		}
 	}
-	return "", fmt.Errorf("cannot prove the global preset is deny-all. Output: %s", raw)
+	return "empty", nil
 }
 
 func (a *app) checkPreset() error {
@@ -122,18 +124,25 @@ func (a *app) checkPreset() error {
 }
 
 func (a *app) checkAllowList(name, port string) error {
-	args := []string{"policy", "ls"}
-	if name != "" {
-		args = append(args, name)
+	for _, kind := range []string{"network", "http"} {
+		args := []string{"policy", "ls"}
+		if name != "" {
+			args = append(args, name)
+		}
+		raw, err := a.sbxOutput(append(args, "--json", "--wide", "--type", kind, "--decision", "allow")...)
+		if err != nil {
+			return fmt.Errorf("cannot list %s allows: %w", kind, err)
+		}
+		if kind == "network" {
+			rows, ok := policyRows(raw)
+			if !ok || len(rows) != 0 {
+				return fmt.Errorf("cannot prove there are no whole-destination network allows. Output: %s", raw)
+			}
+		} else if !matchesAllowList(raw, port, name != "") {
+			return fmt.Errorf("cannot prove that every HTTP allow is one of the two LM Studio rules on port %s. Output: %s", port, raw)
+		}
 	}
-	raw, err := a.sbxOutput(append(args, "--json", "--wide", "--decision", "allow")...)
-	if err != nil {
-		return fmt.Errorf("cannot list network allows: %w", err)
-	}
-	if matchesAllowList(raw, port, name != "") {
-		return nil
-	}
-	return fmt.Errorf("cannot prove that every allow is one of the two LM Studio rules on port %s. Output: %s", port, raw)
+	return nil
 }
 
 func matchesAllowList(raw []byte, port string, requireBoth bool) bool {
@@ -365,13 +374,15 @@ func (a *app) checkSandboxPolicy(name, port string) error {
 		return err
 	}
 	for _, filter := range [][]string{{"--created-via", "approval"}, {"--source", "kit"}} {
-		raw, err := a.sbxOutput(append([]string{"policy", "ls", name, "--json", "--decision", "allow"}, filter...)...)
-		if err != nil {
-			return err
-		}
-		rows, ok := policyRows(raw)
-		if !ok || len(rows) != 0 {
-			return fmt.Errorf("cannot rule out a network allow from %s for sandbox %s. Output: %s", filter[1], name, raw)
+		for _, kind := range []string{"network", "http"} {
+			raw, err := a.sbxOutput(append([]string{"policy", "ls", name, "--json", "--type", kind, "--decision", "allow"}, filter...)...)
+			if err != nil {
+				return err
+			}
+			rows, ok := policyRows(raw)
+			if !ok || len(rows) != 0 {
+				return fmt.Errorf("cannot rule out a %s allow from %s for sandbox %s. Output: %s", kind, filter[1], name, raw)
+			}
 		}
 	}
 	return a.checkAllowList(name, port)
