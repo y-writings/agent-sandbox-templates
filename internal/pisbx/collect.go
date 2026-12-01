@@ -207,6 +207,13 @@ func (a *app) remove(name string, mode removeMode) error {
 	if err != nil {
 		return err
 	}
+	if mode != discard {
+		session, err := a.lockSession(name)
+		if err != nil {
+			return err
+		}
+		defer session.Close()
+	}
 	repo, remote := record["repo"], "sandbox-"+name
 	if mode == discard {
 		if _, err := a.inspectWork(name, repo, remote); err != nil {
@@ -243,6 +250,14 @@ func (a *app) remove(name string, mode removeMode) error {
 func (a *app) inspectWork(name, repo, remote string) ([]remoteBranch, error) {
 	if _, err := a.gitOutput(repo, "remote", "get-url", remote); err != nil {
 		return nil, fmt.Errorf("refusing to remove %s because its commits could not be fetched: %w", name, err)
+	}
+	// Stop all existing guest processes before fetching. A stopped sandbox's
+	// Git remote is unavailable, so restart its sleep-only kit entrypoint.
+	if err := a.sbx("exec", name, "--", "true"); err != nil {
+		return nil, fmt.Errorf("refusing to remove %s because it could not be started: %w", name, err)
+	}
+	if err := a.sbx("stop", name); err != nil {
+		return nil, fmt.Errorf("refusing to remove %s because it could not be stopped: %w", name, err)
 	}
 	if err := a.fetchSandbox(name, repo, remote); err != nil {
 		return nil, fmt.Errorf("refusing to remove %s because its commits could not be fetched: %w", name, err)

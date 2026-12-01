@@ -558,6 +558,35 @@ func TestSafeRemovalRejectsDetachedGuestHead(t *testing.T) {
 	}
 }
 
+func TestSafeRemovalWaitsForPiAndStopsGuestWriters(t *testing.T) {
+	a, fake, _ := newTestApp(t)
+	host := makeTestRepo(t)
+	guest := t.TempDir()
+	testGit(t, host, "clone", "-q", host, guest)
+	testGit(t, host, "remote", "add", "sandbox-active", guest)
+	putConfig(t, a, host, "1234")
+	putFile(t, a.statePath("active"), "mode=clone\nrepo="+host+"\nport=1234\n")
+	fake.sandboxes["active"] = guest
+
+	session, err := a.lockSession("active")
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireError(t, a.execute([]string{"rm", "active"}), "active pi session")
+	if fake.called("rm") || fake.called("stop") {
+		t.Fatal("safe removal touched an active guest")
+	}
+	if err := session.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.execute([]string{"rm", "active"}); err != nil {
+		t.Fatal(err)
+	}
+	if !fake.called("stop") || !fake.called("rm") {
+		t.Fatal("safe removal did not quiesce and remove the guest")
+	}
+}
+
 func TestVerifyStampAndSandboxCleanup(t *testing.T) {
 	a, fake, out := newTestApp(t)
 	port := lmPort(t)

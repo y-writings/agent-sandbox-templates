@@ -243,11 +243,13 @@ checks `SSH_AUTH_SOCK`, secret-like environment names, `~/.ssh`, pi's
 Collect and deletion. `collect` fetches `sandbox-<name>` and prints commits,
 a diff stat, and paths that can execute on the host (`package.json`,
 `.github/`, `Makefile`, `.gitmodules`, `.envrc`, shell scripts, and the other
-names in `pi_sbx_sensitive_path`). It does not merge, check out, cherry-pick,
+names in `sensitivePath`). It does not merge, check out, cherry-pick,
 or push. It warns when `git status` inside the VM is dirty, because fetch
-cannot see uncommitted or untracked files. `rm` fetches first, then refuses
-if that dirty state remains or if a remote tip is not contained in a local
-branch. `--preserve` creates `preserve/<name>/<branch>` without checking it
+cannot see uncommitted or untracked files. Safe `rm` refuses an active pi
+session, stops the sandbox to end other guest processes, then restarts it to
+fetch. It refuses a dirty worktree, a detached guest HEAD, or a remote tip
+that is not contained in a local branch. `--preserve` creates
+`preserve/<name>/<branch>` without checking it
 out, then removes the sandbox. `--discard` removes it after a warning.
 Removing a sandbox also removes its sbx remote, so the preserve branch has to
 exist first.

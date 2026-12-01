@@ -94,6 +94,7 @@ func (a *app) execute(args []string) error {
 	switch command {
 	case "run", "attach":
 		var name string
+		var session *os.File
 		err := a.withLock(func() error {
 			var err error
 			if command == "run" {
@@ -104,6 +105,9 @@ func (a *app) execute(args []string) error {
 					err = a.attach(name)
 				}
 			}
+			if err == nil && a.terminal {
+				session, err = a.lockSession(name)
+			}
 			return err
 		})
 		if err != nil {
@@ -112,6 +116,7 @@ func (a *app) execute(args []string) error {
 		if !a.terminal {
 			return errors.New("refusing to start pi without a terminal")
 		}
+		defer session.Close()
 		a.say("starting pi in %s", name)
 		return a.sbx("exec", "-it", name, "--", "pi")
 	case "stop", "collect":
