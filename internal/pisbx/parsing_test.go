@@ -121,12 +121,21 @@ func TestPolicyRulesAndAllowList(t *testing.T) {
 
 func TestPolicyDecisionsMustBeExplicitAndConsistent(t *testing.T) {
 	for raw, want := range map[string]string{
-		`{"allowed":true}`:                     "allow",
-		`{"action":"blocked","allowed":false}`: "deny",
-		`{"decision":"allow","allowed":false}`: "",
-		`{"allowed":"false"}`:                  "",
-		`{"error":"access was denied"}`:        "",
-		"permission denied":                    "",
+		`{"decision":"allow"}`: "allow",
+		`{"action":"blocked"}`: "deny",
+		`{"allowed":true}`:     "allow",
+		`{"action":"http:request:get","allowed":true,"method":"GET","target":"http://localhost:1234/v1/models"}`: "allow",
+		`{"action":"http:request:get","allowed":false}`:                                                          "deny",
+		`{"action":"blocked","allowed":false}`:                                                                   "deny",
+		`{"action":"allow","allowed":false}`:                                                                     "",
+		`{"decision":"allow","action":"http:request:get","allowed":false}`:                                       "",
+		`{"decision":"allow","action":"deny"}`:                                                                   "",
+		`{"action":"http:request:get"}`:                                                                          "",
+		`{"action":true,"allowed":true}`:                                                                         "",
+		`{"decision":"allow","allowed":false}`:                                                                   "",
+		`{"allowed":"false"}`:                                                                                    "",
+		`{"error":"access was denied"}`:                                                                          "",
+		"permission denied":                                                                                      "",
 	} {
 		if got := parseDecision([]byte(raw)); got != want {
 			t.Errorf("parseDecision(%q) = %q; want %q", raw, got, want)

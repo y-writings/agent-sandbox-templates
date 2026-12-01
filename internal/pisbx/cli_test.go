@@ -159,13 +159,15 @@ func (s *fakeSBX) policy(out, stderr io.Writer, args []string) error {
 		s.balanced, s.uninitialized = false, false
 	case "check":
 		target := args[len(args)-2]
+		method := args[slices.Index(args, "--method")+1]
 		allow := !strings.Contains(target, "/api/") && strings.HasSuffix(target, "/v1/models") ||
 			strings.HasSuffix(target, "/v1/chat/completions") && !s.deniedChat
-		if allow {
-			fmt.Fprintln(out, `{"decision":"allow","allowed":true}`)
-		} else {
-			fmt.Fprintln(out, `{"decision":"deny","allowed":false}`)
-		}
+		return json.NewEncoder(out).Encode(map[string]any{
+			"action":  "http:request:" + strings.ToLower(method),
+			"allowed": allow,
+			"method":  method,
+			"target":  target,
+		})
 	}
 	return nil
 }
@@ -603,6 +605,10 @@ func TestVerifyStampAndSandboxCleanup(t *testing.T) {
 	fake.calls = nil
 	if err := a.execute([]string{"verify"}); err != nil {
 		t.Fatalf("verify: %v\n%s", err, out)
+	}
+	if !strings.Contains(out.String(), "[PASS] sandbox created and policy accepted") ||
+		!strings.Contains(out.String(), "== filesystem") || !strings.Contains(out.String(), "== network") {
+		t.Fatalf("verify stopped before sandbox checks: %s", out)
 	}
 	if missingFile(stamp) || len(fake.sandboxes) != 0 {
 		t.Fatalf("verify failed to record success or clean up the sandbox: %s", out)
