@@ -422,6 +422,7 @@ func (a *app) checkSandboxPolicy(name, port string) error {
 		{"allow", "POST", "/v1/chat/completions"},
 		{"deny", "POST", "/api/v1/models/download"},
 		{"deny", "GET", "/api/v1/models"},
+		{"deny", "GET", "/mcp"},
 		{"deny", "POST", "/v1/completions"},
 	} {
 		if err := a.expectDecision(check.want, "http", "--sandbox", name, "--method", check.method, "http://localhost:"+port+check.path); err != nil {
@@ -429,7 +430,7 @@ func (a *app) checkSandboxPolicy(name, port string) error {
 		}
 	}
 	for _, host := range []string{
-		"github.com:443", "api.openai.com:443", "api.anthropic.com:443",
+		"github.com:443", "api.github.com:443", "api.openai.com:443", "api.anthropic.com:443",
 		"example.com:443", "1.1.1.1:443", "localhost:22", "localhost:" + otherPort(port),
 	} {
 		if err := a.expectDecision("deny", "network", "--sandbox", name, host); err != nil {

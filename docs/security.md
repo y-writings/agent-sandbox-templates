@@ -78,9 +78,11 @@ allow` opens that destination afterwards (`pi-sbx` will refuse to start new
    does it execute `sbx exec -it -- pi`.
 3. **In-VM verification**: Because `sbx policy check` does not send real packets
    or apply every runtime alias, `pi-sbx verify` also runs a guest probe inside
-   a throwaway VM to confirm isolation (environment variables, `~/.ssh`,
-   `SSH_AUTH_SOCK`, mounts, blocked destinations, and LM Studio SSE). Both
-   `policy check` and the in-VM probe must agree.
+   a throwaway VM to confirm isolation. It checks SSH agent socket
+   reachability, credential and MCP configuration, mounts, and LM Studio
+   responses including SSE. Denied TCP probes require a new `sbx policy log`
+   block entry for the destination. The GitHub API probe sends no
+   authentication header.
 4. **Shared core vs. per-agent kits**: `internal/pisbx/` and `shared/policies/`
    own network rules, the secret guard, host settings, clone lifecycle, collect,
    and verification. `templates/pi/` contains only the schemaVersion 2 kit,

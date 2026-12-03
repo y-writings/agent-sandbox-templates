@@ -2,7 +2,6 @@ package pisbx
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -64,13 +63,8 @@ func (a *app) attach(name string) error {
 	if !exists {
 		return fmt.Errorf("sandbox %s is not in sbx ls", name)
 	}
-	raw, err := a.sbxOutput("inspect", name, "--json")
-	if err != nil {
-		return err
-	}
-	var data any
-	if json.Unmarshal(raw, &data) != nil || !inspectClone(data) {
-		return fmt.Errorf("sandbox %s does not report clone mode; refusing to attach", name)
+	if _, err := a.inspectWorkspace(name, record["repo"]); err != nil {
+		return fmt.Errorf("refusing to attach to sandbox %s: %w", name, err)
 	}
 	if err := a.applyPolicy(name, cfg.port); err != nil {
 		return err
@@ -179,31 +173,6 @@ func (a *app) cleanupSandbox(name string) error {
 		return fmt.Errorf("could not clean up sandbox %s: %w", name, err)
 	}
 	return removeFile(a.statePath(name))
-}
-
-func inspectClone(value any) bool {
-	found, valid := false, true
-	walkJSON(value, func(key string, value any) {
-		key = strings.ToLower(key)
-		if strings.Contains(key, "clone") {
-			switch value := value.(type) {
-			case map[string]any, []any:
-				// A nested section supplies its own fields.
-			case bool:
-				found, valid = true, valid && value
-			case string:
-				found, valid = true, valid && (strings.EqualFold(value, "clone") || strings.EqualFold(value, "true"))
-			default:
-				found, valid = true, false
-			}
-		}
-		if key == "mode" || key == "workspacemode" || key == "workspace_mode" {
-			if mode, ok := value.(string); ok {
-				found, valid = true, valid && strings.EqualFold(mode, "clone")
-			}
-		}
-	})
-	return found && valid
 }
 
 func walkJSON(value any, visit func(string, any)) {

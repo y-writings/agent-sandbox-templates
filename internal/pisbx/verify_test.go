@@ -1,0 +1,271 @@
+package pisbx
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	assets "github.com/y-writings/agent-sandbox-templates"
+)
+
+func TestInspectWorkspaceClone(t *testing.T) {
+	a, _, _ := newTestApp(t)
+	repo := t.TempDir()
+	dir, _ := json.Marshal(repo)
+	other, _ := json.Marshal(t.TempDir())
+	// Redacted v0.55.0 inspect fields from Docker's release CLI. The daemon
+	// reports source_repo_dir for clone mode, while both modes report workspace.
+	clone := fmt.Sprintf(`{"name":"redacted","workspace":%s,"source_repo_dir":%s,"auth_mode":"none","network_policy":{"mode":"deny-all"}}`, dir, dir)
+	for _, tt := range []struct{ name, raw, want string }{
+		{"clone", clone, ""},
+		{"direct mount", fmt.Sprintf(`{"workspace":%s}`, dir), "does not report clone mode"},
+		{"unrelated clone field", `{"network_policy":{"mode":"clone"},"clone_path":"/unrelated"}`, "does not report clone mode"},
+		{"missing workspace", fmt.Sprintf(`{"source_repo_dir":%s}`, dir), "does not report clone mode"},
+		{"wrong checkout", fmt.Sprintf(`{"workspace":%s,"source_repo_dir":%s}`, dir, other), "does not match"},
+		{"duplicate source", strings.TrimSuffix(clone, "}") + fmt.Sprintf(`,"SOURCE_REPO_DIR":%s}`, dir), "ambiguous clone workspace"},
+		{"writable source mount", strings.TrimSuffix(clone, "}") + fmt.Sprintf(`,"host_mounts":[{"host_path":%s,"container_target":"/workspace","read_only":false}]}`, dir), "writable mount"},
+		{"detached", strings.TrimSuffix(clone, "}") + `,"detached":true}`, "does not match"},
+		{"bad JSON", `{"workspace":`, "did not return a JSON object"},
+		{"command failed", "", "could not get sandbox JSON"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			a.runCommand = func(_ context.Context, _ io.Reader, stdout, _ io.Writer, _ string, _ ...string) error {
+				if tt.raw == "" {
+					return errors.New("inspect unavailable")
+				}
+				fmt.Fprintln(stdout, tt.raw)
+				return nil
+			}
+			_, err := a.inspectWorkspace("redacted", repo)
+			if tt.want != "" {
+				requireError(t, err, tt.want)
+			} else if err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestDeniedProbeRequiresNewMatchingPolicyEvidence(t *testing.T) {
+	const denied = "status=403\nBlocked by network policy: domain api.github.com:443\n  detail: no matching allow rule — blocked by default deny policy\n"
+	const blocked = `{"blocked":[{"host":"api.github.com:443","count":1}],"allowed":[]}`
+	const dns = `{"blocked":[{"host":"api.github.com","reason":"DNS lookup blocked by proxy policy","count":1}],"allowed":[]}`
+	for _, tt := range []struct {
+		name, response, before, after string
+		execErr, pass                 bool
+	}{
+		{"explicit refusal", denied, `{"blocked":null}`, blocked, false, true},
+		{"DNS policy refusal", "error=dns", `{"blocked":[]}`, dns, false, true},
+		{"bare DNS error", "error=dns", `{"blocked":[]}`, blocked, false, false},
+		{"connection failure with matching refusal", "error=connection", `{"blocked":[]}`, blocked, false, true},
+		{"proxy tunnel with matching refusal", "error=proxy-tunnel", `{"blocked":[]}`, blocked, false, true},
+		{"proxy tunnel without policy refusal", "error=proxy-tunnel", `{"blocked":[]}`, `{"blocked":[]}`, false, false},
+		{"wrong host", denied, `{"blocked":[]}`, `{"blocked":[{"host":"github.com:443","count":1}]}`, false, false},
+		{"wrong URL path", denied, `{"blocked":[]}`, `{"blocked":[{"host":"api.github.com:443/repos","count":1}]}`, false, false},
+		{"stale entry", denied, blocked, blocked, false, false},
+		{"missing log", denied, `{}`, blocked, false, false},
+		{"upstream forbidden", "status=403\npermission denied by server policy", `{"blocked":[]}`, blocked, false, false},
+		{"bad gateway", "status=502\nupstream error", `{"blocked":[]}`, blocked, false, false},
+		{"service unavailable", "status=503\nblocked by policy", `{"blocked":[]}`, blocked, false, false},
+		{"timeout", "error=timeout", `{"blocked":[]}`, blocked, false, false},
+		{"execution failed", denied, `{"blocked":[]}`, blocked, true, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			a, _, out := newTestApp(t)
+			log := tt.before
+			a.runCommand = func(_ context.Context, _ io.Reader, stdout, _ io.Writer, _ string, args ...string) error {
+				if args[1] == "policy" && slices.Contains(args, "log") && slices.Contains(args, "sandbox") {
+					fmt.Fprintln(stdout, log)
+					return nil
+				}
+				if args[1] != "exec" || !slices.Contains(args, "https://api.github.com/user") {
+					return fmt.Errorf("unexpected command: %v", args)
+				}
+				log = tt.after
+				fmt.Fprintln(stdout, tt.response)
+				if tt.execErr {
+					return errors.New("failed to exec")
+				}
+				return nil
+			}
+			v := verification{a: a, name: "sandbox"}
+			v.checkDenied("GitHub API", "GET", "https://api.github.com/user", "")
+			if (v.passed == 1) != tt.pass || !tt.pass && !strings.Contains(out.String(), "policy denial could not be confirmed") {
+				t.Fatalf("unexpected probe verdict: %s", out)
+			}
+		})
+	}
+}
+
+func copyGuestScript(t *testing.T, file string) (node, script string) {
+	t.Helper()
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node is needed to exercise the guest probe")
+	}
+	raw, err := assets.Pi.ReadFile(kitSource + "/files/home/" + file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	script = filepath.Join(t.TempDir(), file)
+	putFile(t, script, string(raw))
+	return node, script
+}
+
+func TestGuestProbeDoesNotAuthenticateAndReportsTimeout(t *testing.T) {
+	node, script := copyGuestScript(t, filepath.Base(probeInGuest))
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "" || r.Header.Get("Proxy-Authorization") != "" {
+			t.Error("guest probe sent an authentication header")
+		}
+		if r.URL.Path == "/slow" {
+			<-r.Context().Done()
+			return
+		}
+		http.Error(w, "service unavailable", http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(srv.Close)
+	for _, tt := range []struct{ path, timeout, want string }{
+		{"/user", "5000", "status=503"}, {"/slow", "120", "error=timeout"},
+	} {
+		cmd := exec.Command(node, script, "GET", srv.URL+tt.path, "", tt.timeout)
+		cmd.Env = append(os.Environ(), "GH_TOKEN=synthetic-test-value")
+		output, err := cmd.CombinedOutput()
+		if err != nil || !strings.HasPrefix(string(output), tt.want+"\n") {
+			t.Fatalf("%s probe: %q, %v", tt.path, output, err)
+		}
+	}
+}
+
+func TestGuestProbeReportsFailedProxyTunnel(t *testing.T) {
+	node, script := copyGuestScript(t, filepath.Base(probeInGuest))
+	if err := exec.Command(node, "--use-env-proxy", "-e", "").Run(); err != nil {
+		t.Skip("Node does not support the environment proxy used by sbx")
+	}
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodConnect || r.Host != "api.github.invalid:443" ||
+			r.Header.Get("Authorization") != "" || r.Header.Get("Proxy-Authorization") != "" {
+			t.Error("unexpected proxy tunnel request")
+		}
+		http.Error(w, "Blocked by network policy: domain api.github.invalid:443", http.StatusForbidden)
+	}))
+	t.Cleanup(proxy.Close)
+	cmd := exec.Command(node, script, "GET", "https://api.github.invalid/user", "", "5000")
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "NODE_USE_ENV_PROXY=1", "HTTPS_PROXY=" + proxy.URL, "GH_TOKEN=synthetic-test-value"}
+	output, err := cmd.CombinedOutput()
+	if err != nil || strings.TrimSpace(string(output)) != "error=proxy-tunnel" {
+		t.Fatalf("guest proxy probe: %q, %v", output, err)
+	}
+}
+
+func TestGuestProbeSendsRequestToPort22(t *testing.T) {
+	node, script := copyGuestScript(t, filepath.Base(probeInGuest))
+	if err := exec.Command(node, "--use-env-proxy", "-e", "").Run(); err != nil {
+		t.Skip("Node does not support the environment proxy used by sbx")
+	}
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Host != "sandbox-probe.invalid:22" {
+			t.Error("proxy did not receive a request targeting port 22")
+		}
+		http.Error(w, "Blocked by local rule for sandbox-probe.invalid:22", http.StatusForbidden)
+	}))
+	t.Cleanup(proxy.Close)
+	cmd := exec.Command(node, script, "TCP", "http://sandbox-probe.invalid:22/", "", "5000")
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "NODE_USE_ENV_PROXY=1", "HTTP_PROXY=" + proxy.URL}
+	output, err := cmd.CombinedOutput()
+	if err != nil || !strings.HasPrefix(string(output), "status=403\nBlocked by local rule") {
+		t.Fatalf("guest port 22 probe: %q, %v", output, err)
+	}
+}
+
+func TestGuestCredentialProbe(t *testing.T) {
+	node, script := copyGuestScript(t, filepath.Base(credentialsInGuest))
+	guestHome := t.TempDir()
+	scope := filepath.Join(guestHome, ".gitconfig_ignore_scope")
+	ignoreOnly := "[core]\n\texcludesFile = " + filepath.Join(guestHome, ".gitignore_workdir") + "\n"
+	gitInclude := []string{"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=include.path", "GIT_CONFIG_VALUE_0=" + scope}
+	putFile(t, scope, ignoreOnly)
+	socketDir, err := os.MkdirTemp("", "sbx-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(socketDir) })
+	listen := func(name string) *net.UnixListener {
+		t.Helper()
+		listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: filepath.Join(socketDir, name), Net: "unix"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return listener
+	}
+	active := listen("agent.sock")
+	t.Cleanup(func() { _ = active.Close() })
+	stale := listen("stale.sock")
+	stale.SetUnlinkOnClose(false)
+	if err := stale.Close(); err != nil {
+		t.Fatal(err)
+	}
+	loop := filepath.Join(socketDir, "loop")
+	if err := os.Symlink(loop, loop); err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		name, field, want string
+		env               []string
+	}{
+		{"SSH absent", "ssh", "absent", nil},
+		{"SSH empty", "ssh", "empty", []string{"SSH_AUTH_SOCK="}},
+		{"SSH missing path", "ssh", "invalid", []string{"SSH_AUTH_SOCK=" + filepath.Join(socketDir, "missing")}},
+		{"SSH regular file", "ssh", "invalid", []string{"SSH_AUTH_SOCK=" + scope}},
+		{"SSH stale socket", "ssh", "invalid", []string{"SSH_AUTH_SOCK=" + filepath.Join(socketDir, "stale.sock")}},
+		{"SSH live socket", "ssh", "reachable", []string{"SSH_AUTH_SOCK=" + filepath.Join(socketDir, "agent.sock")}},
+		{"SSH indeterminate path", "ssh", "unknown", []string{"SSH_AUTH_SOCK=" + loop}},
+		{"GitHub dummy", "github", "placeholder", []string{"GH_TOKEN=gho_sbxproxymanaged000000000000000000000"}},
+		{"GitHub unknown", "github", "unexpected", []string{"GH_TOKEN=synthetic-test-value"}},
+		{"proxy-backed credential", "other", "unexpected", []string{"SBX_CRED_GITHUB_MODE=apikey"}},
+		{"MCP dummy", "mcp", "placeholder", []string{"MCP_SENTINEL_TOKEN_NAME=proxy-managed"}},
+		{"MCP missing reference", "mcp", "reference-absent", []string{"MCP_SENTINEL_TOKEN_NAME=MCP_GATEWAY_TOKEN"}},
+		{"MCP empty reference", "mcp", "reference-empty", []string{"MCP_SENTINEL_TOKEN_NAME=MCP_GATEWAY_TOKEN", "MCP_GATEWAY_TOKEN="}},
+		{"MCP populated reference", "mcp", "reference-set", []string{"MCP_SENTINEL_TOKEN_NAME=MCP_GATEWAY_TOKEN", "MCP_GATEWAY_TOKEN=synthetic-test-value"}},
+		{"MCP gateway configured", "mcp", "gateway-configured", []string{"MCP_SENTINEL_TOKEN_NAME=proxy-managed", "MCP_GATEWAY_URL=http://host.invalid/"}},
+		{"MCP unknown sentinel", "mcp", "unknown", []string{"MCP_SENTINEL_TOKEN_NAME=UNKNOWN_SENTINEL"}},
+		{"Git workspace ignore", "git", "ignore-only", gitInclude},
+		{"Git missing pair", "git", "unknown", gitInclude[:2]},
+		{"Git exclusion value with credential", "git", "unexpected", []string{"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=include.path", "GIT_CONFIG_VALUE_0=synthetic-test-value"}},
+		{"Git credential helper", "git", "unexpected", []string{"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=credential.helper", "GIT_CONFIG_VALUE_0=synthetic-test-value"}},
+		{"other credentials", "other", "unexpected", []string{"CUSTOM_API_TOKEN=synthetic-test-value"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cmd := exec.Command(node, script)
+			cmd.Env = append([]string{"PATH=" + os.Getenv("PATH"), "HOME=" + guestHome, "PI_OFFLINE=1"}, tt.env...)
+			output, err := cmd.CombinedOutput()
+			var report map[string]any
+			if err != nil || json.Unmarshal(output, &report) != nil || report[tt.field] != tt.want || report["offline"] != true {
+				t.Fatalf("credential probe: wanted %s=%s, got %+v (%v)", tt.field, tt.want, report, err)
+			}
+			for _, private := range []string{socketDir, scope, "synthetic-test-value", "UNKNOWN_SENTINEL", "host.invalid"} {
+				if strings.Contains(string(output), private) {
+					t.Fatal("guest probe published private input")
+				}
+			}
+		})
+	}
+	putFile(t, scope, ignoreOnly+"[include]\n\tpath = /fixture/credential-config\n")
+	cmd := exec.Command(node, script)
+	cmd.Env = append([]string{"PATH=" + os.Getenv("PATH"), "HOME=" + guestHome}, gitInclude...)
+	output, err := cmd.CombinedOutput()
+	if err != nil || !strings.Contains(string(output), `"git":"unexpected"`) || strings.Contains(string(output), "/fixture/credential-config") {
+		t.Fatal("the guest probe did not reject an unexpected Git include without printing its value")
+	}
+}

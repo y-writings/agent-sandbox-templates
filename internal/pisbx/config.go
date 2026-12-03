@@ -210,10 +210,11 @@ func verifyValues(version, digest, port string) (map[string]string, error) {
 		return nil, err
 	}
 	return map[string]string{
-		"sbx_version": version,
-		"image":       digest,
-		"port":        port,
-		"rules":       fmt.Sprintf("%x", sha256.Sum256(rules)),
+		"verification": "2",
+		"sbx_version":  version,
+		"image":        digest,
+		"port":         port,
+		"rules":        fmt.Sprintf("%x", sha256.Sum256(rules)),
 	}, nil
 }
 
@@ -231,7 +232,7 @@ func (a *app) requireVerified(version, digest, port string) error {
 	}
 	for key, value := range want {
 		if got[key] != value {
-			return errors.New("verify stamp does not match this sbx version, image digest, port, or policy file. Run: pi-sbx verify")
+			return errors.New("verify stamp does not match the current verification checks, sbx version, image digest, port, or policy file. Run: pi-sbx verify")
 		}
 	}
 	return nil

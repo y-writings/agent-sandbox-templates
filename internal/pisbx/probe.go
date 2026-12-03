@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -47,23 +49,105 @@ func probeResponse(raw string) (int, string) {
 	return n, body
 }
 
-func probeBlocked(raw string) bool {
-	if first, _, _ := strings.Cut(raw, "\n"); strings.HasPrefix(first, "error=") {
-		return true
+type policyLogEntry struct {
+	Host   string `json:"host"`
+	Reason string `json:"reason"`
+	Count  int64  `json:"count"`
+}
+
+func (v *verification) blockedLog() ([]policyLogEntry, bool) {
+	ctx, cancel := context.WithTimeout(v.a.ctx, 5*time.Second)
+	defer cancel()
+	audit := *v.a
+	audit.ctx = ctx
+	raw, err := audit.sbxOutput("policy", "log", v.name, "--json", "--limit", "0")
+	var doc struct{ Blocked json.RawMessage }
+	var entries []policyLogEntry
+	if err != nil || json.Unmarshal(raw, &doc) != nil || json.Unmarshal(doc.Blocked, &entries) != nil {
+		return nil, false
 	}
-	status, body := probeResponse(raw)
-	switch status {
-	case 0, 407, 451, 502, 503:
-		return true
-	case 403:
-		body = strings.ToLower(body)
-		for _, word := range []string{"approval", "denied", "blocked", "policy"} {
-			if strings.Contains(body, word) {
-				return true
+	return entries, true
+}
+
+func blockedCount(entries []policyLogEntry, target *url.URL, dns bool) int64 {
+	port := target.Port()
+	if port == "" {
+		port = "443" // All denied HTTPS probes without an explicit port use 443.
+	}
+	var count int64
+	for _, entry := range entries {
+		if entry.Count <= 0 {
+			continue
+		}
+		host := target.Hostname()
+		if dns {
+			if entry.Host == host && entry.Reason == "DNS lookup blocked by proxy policy" {
+				count += entry.Count
 			}
+			continue
+		}
+		authority, path, _ := strings.Cut(entry.Host, "/")
+		if authority != net.JoinHostPort(host, port) &&
+			!(host == "host.docker.internal" && authority == net.JoinHostPort("localhost", port)) {
+			continue
+		}
+		if path == "" || "/"+path == target.Path {
+			count += entry.Count
 		}
 	}
-	return false
+	return count
+}
+
+func deniedProbeResult(raw string, execErr error) (evidence, failure string) {
+	if execErr != nil {
+		return "", "could not run the guest request"
+	}
+	switch strings.TrimSpace(raw) {
+	case "error=timeout":
+		return "", "guest request timed out"
+	case "error=dns":
+		return "dns", "guest DNS lookup failed"
+	case "error=connection":
+		return "connection", "guest connection failed"
+	case "error=proxy-tunnel":
+		return "connection", "guest proxy tunnel failed"
+	case "error=transport":
+		return "", "guest transport failed"
+	}
+	status, body := probeResponse(raw)
+	first, _, _ := strings.Cut(body, "\n")
+	first = strings.ToLower(strings.TrimSpace(first))
+	if status == 403 && (first == "denied by http policy" || first == "blocked by org policy" ||
+		strings.HasPrefix(first, "blocked by http policy: ") ||
+		strings.HasPrefix(first, "blocked by network policy: ") ||
+		strings.HasPrefix(first, "blocked by local rule for ")) {
+		return "http", "guest received a policy refusal response"
+	}
+	if status >= 100 && status <= 599 {
+		return "", fmt.Sprintf("guest received HTTP %d", status)
+	}
+	return "", "guest returned an unrecognized result"
+}
+
+func (v *verification) checkDenied(label, method, address, payload string) {
+	target, err := url.Parse(address)
+	if err != nil {
+		v.check(false, label+" policy denial could not be confirmed (invalid probe URL)")
+		return
+	}
+	before, beforeOK := v.blockedLog()
+	raw, probeErr := v.probe(method, address, payload, 15*time.Second)
+	evidence, reason := deniedProbeResult(raw, probeErr)
+	if evidence == "" {
+		v.check(false, fmt.Sprintf("%s policy denial could not be confirmed (%s)", label, reason))
+		return
+	}
+	after, afterOK := v.blockedLog()
+	if beforeOK && afterOK && blockedCount(after, target, evidence == "dns") > blockedCount(before, target, evidence == "dns") {
+		v.check(true, label+" is blocked (confirmed by sbx policy log)")
+		return
+	}
+	v.check(false, fmt.Sprintf("%s policy denial could not be confirmed (%s, no corroborating policy log entry)", label, reason))
 }
 
 func (v *verification) checkNetwork() {
@@ -92,22 +176,15 @@ func (v *verification) checkNetwork() {
 		{"LM Studio management list", "GET", base + "/api/v1/models", ""},
 		{"LM Studio MCP", "GET", base + "/mcp", ""},
 		{"GitHub", "GET", "https://github.com/", ""},
+		{"GitHub API", "GET", "https://api.github.com/user", ""},
 		{"OpenAI", "GET", "https://api.openai.com/", ""},
 		{"Anthropic", "GET", "https://api.anthropic.com/", ""},
 		{"example.com", "GET", "https://example.com/", ""},
 		{"raw IP 1.1.1.1", "GET", "https://1.1.1.1/", ""},
-		{"other host port", "GET", "http://host.docker.internal:" + otherPort(v.cfg.port) + "/", ""},
-		{"host port 22", "GET", "http://host.docker.internal:22/", ""},
+		{"other host port", "TCP", "http://host.docker.internal:" + otherPort(v.cfg.port) + "/", ""},
+		{"host port 22", "TCP", "http://host.docker.internal:22/", ""},
 	} {
-		raw, err := v.probe(check.method, check.url, check.body, 15*time.Second)
-		blocked := probeBlocked(raw)
-		v.check(blocked, fmt.Sprintf("%s is blocked", check.label))
-		if !blocked {
-			if err != nil {
-				a.warn("%v", err)
-			}
-			a.show([]byte(strings.SplitN(raw, "\n", 2)[0]))
-		}
+		v.checkDenied(check.label, check.method, check.url, check.body)
 	}
 
 	raw, err = v.probe("DNS", "example.com", "", 10*time.Second)
