@@ -29,6 +29,7 @@ type fakeSBX struct {
 	badStatus, dirty, badKit    bool
 	balanced, uninitialized     bool
 	directInspect, simulateVM   bool
+	gatewayConfigured           bool
 	inspectRepo                 string
 	blocked                     []policyLogEntry
 }
@@ -198,7 +199,11 @@ func (s *fakeSBX) guest(ctx context.Context, out, stderr io.Writer, guest string
 		return runCommand(ctx, nil, out, stderr, "git", append([]string{"-C", guest}, args[3:]...)...)
 	case "node":
 		if args[1] == credentialsInGuest {
-			fmt.Fprintln(out, `{"offline":true,"ssh":"absent","github":"placeholder","mcp":"reference-absent","git":"ignore-only","other":"absent","files":"absent"}`)
+			mcp := "reference-absent"
+			if s.gatewayConfigured {
+				mcp = "guest-env-set-route-unverified"
+			}
+			fmt.Fprintf(out, `{"offline":true,"ssh":"absent","github":"placeholder","mcp":%q,"git":"ignore-only","other":"absent","files":"absent"}`, mcp)
 			return nil
 		}
 		method, target, body := args[2], args[3], args[4]
@@ -703,5 +708,22 @@ func TestVerifyStampAndSandboxCleanup(t *testing.T) {
 		if slices.Contains(call, "-it") || slices.Contains(call, "pi") {
 			t.Fatalf("verify executed pi: %v", call)
 		}
+	}
+}
+
+func TestVerifyConfiguredGatewayFails(t *testing.T) {
+	a, fake, out := newTestApp(t)
+	t.Chdir(t.TempDir())
+	port := lmPort(t)
+	putConfig(t, a, port)
+	putVerified(t, a, port)
+	fake.simulateVM = true
+	fake.gatewayConfigured = true
+	requireError(t, a.execute([]string{"verify"}), "verify failed")
+	if !strings.Contains(out.String(), "[FAIL] MCP sentinel and gateway (guest-env-set-route-unverified)") {
+		t.Fatal("missing gateway diagnostic")
+	}
+	if !missingFile(filepath.Join(a.home, "verified.stamp")) || len(fake.sandboxes) != 0 {
+		t.Fatal("failed gateway verification retained a stamp or sandbox")
 	}
 }

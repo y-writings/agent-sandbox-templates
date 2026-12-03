@@ -104,3 +104,30 @@ allow` opens that destination afterwards (`pi-sbx` will refuse to start new
 - pi documentation:
   [Models](https://docs.pi.dev/latest/models),
   [Settings](https://docs.pi.dev/latest/settings)
+
+### Evidence needed for host MCP and indexed Git verification
+
+A nonempty guest gateway setting fails verification and produces the fixed
+diagnostic `guest-env-set-route-unverified`. The existing sentinel checks apply
+when that setting is absent or empty. Neither outcome establishes which routes
+the local host daemon serves.
+
+The official v0.55.0 CLI describes `--static-mcp none` as selecting an empty
+static server set at creation. Local `sbx mcp ls` lists registered servers.
+Its per-sandbox gateway state description applies to cloud mode. Local
+`sbx inspect` help does not document an authoritative effective route inventory.
+See the [v0.55.0 release](https://github.com/docker/sbx-releases/releases/tag/v0.55.0).
+
+For a fresh local macOS v0.55.0 sandbox created with this kit and
+`--static-mcp none`, the missing evidence is the injector of the guest gateway
+setting and a daemon-supported, sandbox-scoped effective state that accounts
+for both static and dynamically available routes, including gateway management
+tools. Record only the command or schema version, field names, types, counts
+and redacted state categories. Distinguish a valid empty state from missing,
+partial or unavailable output. If a host route exists, identify the supported
+disable control and verify the resulting effective state on a fresh guest.
+
+For Git, collect the failing category, indexed pair count, whether parameters
+are present, and the source and key class of each effective entry. Additional
+allowlisted entries require a verified injector, scope and bounded value rule.
+Omit raw keys, values, paths, endpoints, tokens and environment dumps.

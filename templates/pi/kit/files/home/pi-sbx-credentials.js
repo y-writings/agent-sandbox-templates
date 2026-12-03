@@ -30,40 +30,54 @@ function checkSSHAgent(socketPath) {
   });
 }
 
+// Classify keys without copying names, subsections, paths or values into output.
+function gitKeyClass(key) {
+  if (/^credential\./i.test(key)) return "credential";
+  if (/^http\.(?:.*\.)?extraheader$/i.test(key)) return "auth-header";
+  if (/^include(?:if)?\./i.test(key)) return "include";
+  return "unrecognized";
+}
+
 function checkGitConfig(env) {
   const indexed = Object.keys(env).filter((key) => /^GIT_CONFIG_(KEY|VALUE)_/i.test(key));
   const count = env.GIT_CONFIG_COUNT;
-  if (env.GIT_CONFIG_PARAMETERS) return "unexpected";
+  if (env.GIT_CONFIG_PARAMETERS) return "parameters-present";
   if ((count === undefined || count === "" || count === "0") && indexed.length === 0) return "absent";
-  if (!/^[1-9][0-9]*$/.test(count) || Number(count) * 2 !== indexed.length) return "unknown";
+  if (!/^[1-9][0-9]*$/.test(count) || Number(count) * 2 !== indexed.length) return "indexed-malformed";
 
-  // sbx v0.55.0 injects this include to configure workspace ignore handling.
+  // Preserve the existing allowlist for the workspace ignore include.
   const home = env.HOME;
   if (!home || !path.isAbsolute(home)) return "unknown";
   const scope = path.join(home, ".gitconfig_ignore_scope");
   for (let index = 0; index < Number(count); index++) {
     const key = env[`GIT_CONFIG_KEY_${index}`];
     const value = env[`GIT_CONFIG_VALUE_${index}`];
-    if (!key || value === undefined) return "unknown";
-    if (key !== "include.path" || value !== scope) return "unexpected";
+    if (!key || value === undefined) return "indexed-malformed";
+    if (key !== "include.path") return "indexed-" + gitKeyClass(key);
+    if (value !== scope) return "indexed-include";
   }
   try {
-    if (!fs.lstatSync(scope).isFile()) return "unknown";
+    if (!fs.lstatSync(scope).isFile()) return "include-unreadable";
   } catch {
-    return "unknown";
+    return "include-unreadable";
   }
   const config = spawnSync("git", ["config", "--no-includes", "--file", scope, "--null", "--list"], {
     env: { PATH: env.PATH }, encoding: "utf8", timeout: 1500, maxBuffer: 4096,
   });
-  if (config.status !== 0) return "unknown";
+  if (config.status !== 0) return "include-unreadable";
   for (const ignore of [".gitignore_workdir", ".gitignore_global"]) {
     if (config.stdout === `core.excludesfile\n${path.join(home, ignore)}\0`) return "ignore-only";
   }
-  return "unexpected";
+  for (const record of config.stdout.split("\0")) {
+    if (!record) continue;
+    const key = record.split("\n", 1)[0];
+    if (key !== "core.excludesfile") return "include-" + gitKeyClass(key);
+  }
+  return "include-ignore-mismatch";
 }
 
 function checkMCP(env) {
-  if (env.MCP_GATEWAY_URL) return "gateway-configured";
+  if (env.MCP_GATEWAY_URL) return "guest-env-set-route-unverified";
   const name = env.MCP_SENTINEL_TOKEN_NAME;
   if (name === undefined) return "absent";
   if (name === "") return "empty";

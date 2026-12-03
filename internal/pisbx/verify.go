@@ -279,8 +279,11 @@ func (v *verification) checkCredentials() {
 		}{
 			{"SSH agent socket", report.SSH, []string{"absent", "empty", "invalid"}, []string{"reachable"}},
 			{"GH_TOKEN", report.GitHub, []string{"absent-or-empty", "placeholder"}, []string{"unexpected"}},
-			{"MCP sentinel and gateway", report.MCP, []string{"absent", "empty", "placeholder", "reference-absent", "reference-empty"}, []string{"gateway-configured", "reference-set"}},
-			{"indexed Git configuration", report.Git, []string{"absent", "ignore-only"}, []string{"unexpected"}},
+			{"MCP sentinel and gateway", report.MCP, []string{"absent", "empty", "placeholder", "reference-absent", "reference-empty"}, []string{"guest-env-set-route-unverified", "reference-set"}},
+			{"indexed Git configuration", report.Git, []string{"absent", "ignore-only"}, []string{
+				"parameters-present", "indexed-malformed", "indexed-credential", "indexed-auth-header", "indexed-include", "indexed-unrecognized",
+				"include-unreadable", "include-credential", "include-auth-header", "include-include", "include-unrecognized", "include-ignore-mismatch",
+			}},
 			{"other guest credentials", report.Other, []string{"absent"}, []string{"unexpected"}},
 			{"credential and MCP files in the sandbox home", report.Files, []string{"absent"}, []string{"present"}},
 		} {
