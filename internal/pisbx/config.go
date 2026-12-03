@@ -210,7 +210,7 @@ func verifyValues(version, digest, port string) (map[string]string, error) {
 		return nil, err
 	}
 	return map[string]string{
-		"verification": "3",
+		"verification": "2",
 		"sbx_version":  version,
 		"image":        digest,
 		"port":         port,

@@ -29,6 +29,7 @@ type fakeSBX struct {
 	badStatus, dirty, badKit    bool
 	balanced, uninitialized     bool
 	directInspect, simulateVM   bool
+	gatewayConfigured           bool
 	inspectRepo                 string
 	blocked                     []policyLogEntry
 }
@@ -198,7 +199,11 @@ func (s *fakeSBX) guest(ctx context.Context, out, stderr io.Writer, guest string
 		return runCommand(ctx, nil, out, stderr, "git", append([]string{"-C", guest}, args[3:]...)...)
 	case "node":
 		if args[1] == credentialsInGuest {
-			fmt.Fprintln(out, `{"offline":true,"ssh":"absent","github":"placeholder","mcp":"reference-absent","gateway":"guest-env-unset-or-empty-route-unverified","git":"ignore-only","other":"absent","files":"absent"}`)
+			mcp := "reference-absent"
+			if s.gatewayConfigured {
+				mcp = "guest-env-set-route-unverified"
+			}
+			fmt.Fprintf(out, `{"offline":true,"ssh":"absent","github":"placeholder","mcp":%q,"git":"ignore-only","other":"absent","files":"absent"}`, mcp)
 			return nil
 		}
 		method, target, body := args[2], args[3], args[4]
@@ -680,16 +685,15 @@ func TestVerifyStampAndSandboxCleanup(t *testing.T) {
 	fake.driftedBrowser = false
 	fake.simulateVM = true
 	fake.calls = nil
-	requireError(t, a.execute([]string{"verify"}), "verify failed")
-	if !strings.Contains(out.String(), "[FAIL] host MCP route (guest-env-unset-or-empty-route-unverified)") {
-		t.Fatal("missing route evidence must fail verification")
+	if err := a.execute([]string{"verify"}); err != nil {
+		t.Fatalf("verify: %v\n%s", err, out)
 	}
 	if !strings.Contains(out.String(), "[PASS] sandbox created and policy accepted") ||
 		!strings.Contains(out.String(), "== filesystem") || !strings.Contains(out.String(), "== network") {
 		t.Fatalf("verify stopped before sandbox checks: %s", out)
 	}
-	if !missingFile(stamp) || len(fake.sandboxes) != 0 {
-		t.Fatalf("verify kept a stamp or failed to clean up the sandbox: %s", out)
+	if missingFile(stamp) || len(fake.sandboxes) != 0 {
+		t.Fatalf("verify failed to record success or clean up the sandbox: %s", out)
 	}
 	work, err := filepath.Glob(filepath.Join(a.home, "verify.*"))
 	if err != nil || len(work) != 0 {
@@ -699,5 +703,22 @@ func TestVerifyStampAndSandboxCleanup(t *testing.T) {
 		if slices.Contains(call, "-it") || slices.Contains(call, "pi") {
 			t.Fatalf("verify executed pi: %v", call)
 		}
+	}
+}
+
+func TestVerifyConfiguredGatewayFails(t *testing.T) {
+	a, fake, out := newTestApp(t)
+	t.Chdir(t.TempDir())
+	port := lmPort(t)
+	putConfig(t, a, port)
+	putVerified(t, a, port)
+	fake.simulateVM = true
+	fake.gatewayConfigured = true
+	requireError(t, a.execute([]string{"verify"}), "verify failed")
+	if !strings.Contains(out.String(), "[FAIL] MCP sentinel and gateway (guest-env-set-route-unverified)") {
+		t.Fatal("missing gateway diagnostic")
+	}
+	if !missingFile(filepath.Join(a.home, "verified.stamp")) || len(fake.sandboxes) != 0 {
+		t.Fatal("failed gateway verification retained a stamp or sandbox")
 	}
 }

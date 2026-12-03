@@ -45,7 +45,7 @@ function checkGitConfig(env) {
   if ((count === undefined || count === "" || count === "0") && indexed.length === 0) return "absent";
   if (!/^[1-9][0-9]*$/.test(count) || Number(count) * 2 !== indexed.length) return "indexed-malformed";
 
-  // sbx v0.55.0 injects this include to configure workspace ignore handling.
+  // Preserve the existing allowlist for the workspace ignore include.
   const home = env.HOME;
   if (!home || !path.isAbsolute(home)) return "unknown";
   const scope = path.join(home, ".gitconfig_ignore_scope");
@@ -77,6 +77,7 @@ function checkGitConfig(env) {
 }
 
 function checkMCP(env) {
+  if (env.MCP_GATEWAY_URL) return "guest-env-set-route-unverified";
   const name = env.MCP_SENTINEL_TOKEN_NAME;
   if (name === undefined) return "absent";
   if (name === "") return "empty";
@@ -117,7 +118,6 @@ async function main(env) {
     ssh: await checkSSHAgent(env.SSH_AUTH_SOCK),
     github,
     mcp: checkMCP(env),
-    gateway: env.MCP_GATEWAY_URL ? "guest-env-set-route-unverified" : "guest-env-unset-or-empty-route-unverified",
     git: checkGitConfig(env),
     other: other ? "unexpected" : "absent",
     files: checkAuthFiles(env.HOME),

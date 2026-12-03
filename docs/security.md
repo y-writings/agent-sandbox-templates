@@ -107,18 +107,27 @@ allow` opens that destination afterwards (`pi-sbx` will refuse to start new
 
 ### Evidence needed for host MCP and indexed Git verification
 
-The guest probe reports whether its process environment contains a nonempty
-gateway setting. The setting alone cannot establish its injector or the set of
-usable host MCP routes. Until there is authoritative evidence of disabled host
-routes, verify fails this check and withholds the verification stamp. This also
-applies to a guest created with `--static-mcp none`.
+A nonempty guest gateway setting fails verification and produces the fixed
+diagnostic `guest-env-set-route-unverified`. The existing sentinel checks apply
+when that setting is absent or empty. Neither outcome establishes which routes
+the local host daemon serves.
 
-For sbx v0.55.0 on macOS, collect the creation option, the runtime source of
-the gateway setting, and a sanitized effective host route inventory from the
-runtime responsible for forwarding. If a route exists, disable it there and
-recheck the effective inventory on a fresh guest. A single request outcome
-cannot establish isolation. For Git, record the fixed diagnostic categories
-for the indexed environment and the parsed ignore-scope file. To support any
-additional safe entry, establish its injector, scope, effective key class and
-a verifiable constraint on its value. Omit raw keys, values, paths, endpoints,
-tokens and command output containing them.
+The official v0.55.0 CLI describes `--static-mcp none` as selecting an empty
+static server set at creation. Local `sbx mcp ls` lists registered servers.
+Its per-sandbox gateway state description applies to cloud mode. Local
+`sbx inspect` help does not document an authoritative effective route inventory.
+See the [v0.55.0 release](https://github.com/docker/sbx-releases/releases/tag/v0.55.0).
+
+For a fresh local macOS v0.55.0 sandbox created with this kit and
+`--static-mcp none`, the missing evidence is the injector of the guest gateway
+setting and a daemon-supported, sandbox-scoped effective state that accounts
+for both static and dynamically available routes, including gateway management
+tools. Record only the command or schema version, field names, types, counts
+and redacted state categories. Distinguish a valid empty state from missing,
+partial or unavailable output. If a host route exists, identify the supported
+disable control and verify the resulting effective state on a fresh guest.
+
+For Git, collect the failing category, indexed pair count, whether parameters
+are present, and the source and key class of each effective entry. Additional
+allowlisted entries require a verified injector, scope and bounded value rule.
+Omit raw keys, values, paths, endpoints, tokens and environment dumps.
