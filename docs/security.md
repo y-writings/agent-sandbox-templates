@@ -80,9 +80,14 @@ allow` opens that destination afterwards (`pi-sbx` will refuse to start new
    or apply every runtime alias, `pi-sbx verify` also runs a guest probe inside
    a throwaway VM to confirm isolation. It checks SSH agent socket
    reachability, credential and MCP configuration, mounts, and LM Studio
-   responses including SSE. Denied TCP probes require a new `sbx policy log`
-   block entry for the destination. The GitHub API probe sends no
-   authentication header.
+   responses including SSE. Denied TCP probes require new, sandbox-scoped
+   `sbx policy log` evidence. For unfamiliar 403 responses, the verifier
+   looks for a refusal with the one-use URI. When the forward proxy reports
+   only a host and port, the verifier requires exactly one new default denial
+   and a clean audit history for that destination before the probe. An allow
+   at any path, or another refusal at the same destination, makes authority-only
+   evidence inconclusive. The throwaway sandbox never starts pi and runs probes
+   serially. The GitHub API probe sends no authentication header.
 4. **Shared core vs. per-agent kits**: `internal/pisbx/` and `shared/policies/`
    own network rules, the secret guard, host settings, clone lifecycle, collect,
    and verification. `templates/pi/` contains only the schemaVersion 2 kit,
@@ -107,16 +112,18 @@ allow` opens that destination afterwards (`pi-sbx` will refuse to start new
 
 ### Evidence needed for host MCP and indexed Git verification
 
-A nonempty guest gateway setting fails verification and produces the fixed
-diagnostic `guest-env-set-route-unverified`. The existing sentinel checks apply
-when that setting is absent or empty. Neither outcome establishes which routes
-the local host daemon serves.
+A nonempty guest gateway setting fails verification. When local `sbx inspect`
+reports the gateway mode or connected servers, the verifier reports a fixed
+category such as `gateway-dynamic`, `gateway-servers-present`, or
+`gateway-static-empty-tools-unverified`. Missing or ambiguous inventory produces
+`guest-env-set-route-unverified`. A populated gateway token produces
+`reference-set`. The diagnostics omit endpoints, server names and token values.
 
-The official v0.55.0 CLI describes `--static-mcp none` as selecting an empty
-static server set at creation. Local `sbx mcp ls` lists registered servers.
-Its per-sandbox gateway state description applies to cloud mode. Local
-`sbx inspect` help does not document an authoritative effective route inventory.
-See the [v0.55.0 release](https://github.com/docker/sbx-releases/releases/tag/v0.55.0).
+The [Docker MCP gateway docs](https://docs.docker.com/ai/sandboxes/mcp-gateway/#choose-an-mcp-mode)
+describe `--static-mcp none` as selecting an empty static server set with dynamic
+discovery disabled. Even when `sbx inspect` reports a static, empty inventory,
+the verifier still needs evidence about the gateway's built-in tools before it
+can confirm isolation.
 
 For a fresh local macOS v0.55.0 sandbox created with this kit and
 `--static-mcp none`, the missing evidence is the injector of the guest gateway
@@ -127,7 +134,11 @@ and redacted state categories. Distinguish a valid empty state from missing,
 partial or unavailable output. If a host route exists, identify the supported
 disable control and verify the resulting effective state on a fresh guest.
 
-For Git, collect the failing category, indexed pair count, whether parameters
-are present, and the source and key class of each effective entry. Additional
-allowlisted entries require a verified injector, scope and bounded value rule.
-Omit raw keys, values, paths, endpoints, tokens and environment dumps.
+For Git, the verifier inspects files with Git's include traversal disabled. The
+workspace ignore configuration can be a direct `core.excludesfile` entry or a
+single explicit include of `$HOME/.gitconfig_workdir` whose only entry points to
+`$HOME/.gitignore_workdir`. The root may also set `$HOME/.gitignore_global` as
+its ignore file. Conditional includes, deeper chains and unexpected files or
+keys fail verification. For additional investigation, record the failing
+category, indexed pair count and classified key sources. Omit raw keys,
+values, paths, endpoints, tokens and environment dumps.

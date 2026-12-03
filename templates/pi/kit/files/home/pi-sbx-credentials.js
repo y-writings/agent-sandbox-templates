@@ -38,6 +38,53 @@ function gitKeyClass(key) {
   return "unrecognized";
 }
 
+function readGitConfig(file, env) {
+  try {
+    const stat = fs.lstatSync(file);
+    if (!stat.isFile() || stat.size > 4096) return null;
+  } catch {
+    return null;
+  }
+  const config = spawnSync("git", ["config", "--no-includes", "--file", file, "--null", "--list"], {
+    env: { PATH: env.PATH }, encoding: "utf8", timeout: 1500, maxBuffer: 4096,
+  });
+  if (config.status !== 0) return null;
+  if (config.stdout === "") return [];
+  return config.stdout.endsWith("\0") ? config.stdout.slice(0, -1).split("\0") : null;
+}
+
+function checkIgnoreConfig(env, scope) {
+  const home = env.HOME;
+  const records = readGitConfig(scope, env);
+  if (!records) return "include-unreadable";
+  const workdirIgnore = `core.excludesfile\n${path.join(home, ".gitignore_workdir")}`;
+  const globalIgnore = `core.excludesfile\n${path.join(home, ".gitignore_global")}`;
+  if (records.length === 1 && [workdirIgnore, globalIgnore].includes(records[0])) return "ignore-only";
+
+  // Resolve just the known workspace file. Git must never follow includes
+  // while we inspect a file, even when another entry also looks safe.
+  const workdir = path.join(home, ".gitconfig_workdir");
+  const workdirInclude = `include.path\n${workdir}`;
+  if (records.includes(workdirInclude) &&
+      (records.length === 1 || records.length === 2 && records.includes(globalIgnore))) {
+    const nested = readGitConfig(workdir, env);
+    if (!nested) return "nested-include-unreadable";
+    if (nested.length === 1 && nested[0] === workdirIgnore) return "ignore-only";
+    for (const record of nested) {
+      const key = record.split("\n", 1)[0];
+      if (key !== "core.excludesfile") return "nested-include-" + gitKeyClass(key);
+    }
+    return "nested-include-ignore-mismatch";
+  }
+
+  for (const record of records) {
+    const key = record.split("\n", 1)[0];
+    if (key.startsWith("includeif.")) return "include-conditional";
+    if (key !== "core.excludesfile") return "include-" + gitKeyClass(key);
+  }
+  return "include-ignore-mismatch";
+}
+
 function checkGitConfig(env) {
   const indexed = Object.keys(env).filter((key) => /^GIT_CONFIG_(KEY|VALUE)_/i.test(key));
   const count = env.GIT_CONFIG_COUNT;
@@ -56,36 +103,19 @@ function checkGitConfig(env) {
     if (key !== "include.path") return "indexed-" + gitKeyClass(key);
     if (value !== scope) return "indexed-include";
   }
-  try {
-    if (!fs.lstatSync(scope).isFile()) return "include-unreadable";
-  } catch {
-    return "include-unreadable";
-  }
-  const config = spawnSync("git", ["config", "--no-includes", "--file", scope, "--null", "--list"], {
-    env: { PATH: env.PATH }, encoding: "utf8", timeout: 1500, maxBuffer: 4096,
-  });
-  if (config.status !== 0) return "include-unreadable";
-  for (const ignore of [".gitignore_workdir", ".gitignore_global"]) {
-    if (config.stdout === `core.excludesfile\n${path.join(home, ignore)}\0`) return "ignore-only";
-  }
-  for (const record of config.stdout.split("\0")) {
-    if (!record) continue;
-    const key = record.split("\n", 1)[0];
-    if (key !== "core.excludesfile") return "include-" + gitKeyClass(key);
-  }
-  return "include-ignore-mismatch";
+  return checkIgnoreConfig(env, scope);
 }
 
 function checkMCP(env) {
-  if (env.MCP_GATEWAY_URL) return "guest-env-set-route-unverified";
   const name = env.MCP_SENTINEL_TOKEN_NAME;
+  const tokenReference = /^[A-Z_][A-Z0-9_]*$/.test(name) && name !== "MCP_SENTINEL_TOKEN_NAME";
+  if (env.MCP_GATEWAY_TOKEN || (tokenReference || name === "proxy-managed") && env[name]) return "reference-set";
+  if (env.MCP_GATEWAY_URL) return "guest-env-set-route-unverified";
   if (name === undefined) return "absent";
   if (name === "") return "empty";
   // v0.55.0 uses this literal as the Bearer placeholder. A gateway or a
   // populated token variable would make the authentication path relevant.
-  if (name === "proxy-managed") return env[name] || env.MCP_GATEWAY_TOKEN ? "reference-set" : "placeholder";
-  if (name === "MCP_SENTINEL_TOKEN_NAME" || !/^[A-Z_][A-Z0-9_]*$/.test(name)) return "unknown";
-  if (env[name]) return "reference-set";
+  if (name === "proxy-managed") return "placeholder";
   if (name !== "MCP_GATEWAY_TOKEN") return "unknown";
   return env[name] === "" ? "reference-empty" : "reference-absent";
 }

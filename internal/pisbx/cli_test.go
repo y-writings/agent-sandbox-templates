@@ -230,11 +230,17 @@ func (s *fakeSBX) guest(ctx context.Context, out, stderr io.Writer, guest string
 			if port == "" {
 				port = "443"
 			}
-			s.blocked = append(s.blocked, policyLogEntry{Host: net.JoinHostPort(u.Hostname(), port) + u.RequestURI(), Count: 1})
 			if u.Query().Has("pi_sbx_probe") {
-				// Synthetic audit response for the outbound verify entry-point checks.
+				host := u.Hostname()
+				if host == "host.docker.internal" {
+					host = "localhost"
+				}
+				s.blocked = append(s.blocked, policyLogEntry{
+					Host: net.JoinHostPort(host, port), ProxyType: "forward", Reason: "no matching allow rule (default deny)", Count: 1,
+				})
 				fmt.Fprintln(out, "status=403\nsynthetic refusal")
 			} else {
+				s.blocked = append(s.blocked, policyLogEntry{Host: net.JoinHostPort(u.Hostname(), port) + u.RequestURI(), Count: 1})
 				fmt.Fprintln(out, "status=403\nDenied by HTTP policy")
 			}
 		}
@@ -696,6 +702,11 @@ func TestVerifyStampAndSandboxCleanup(t *testing.T) {
 	if !strings.Contains(out.String(), "[PASS] sandbox created and policy accepted") ||
 		!strings.Contains(out.String(), "== filesystem") || !strings.Contains(out.String(), "== network") {
 		t.Fatalf("verify stopped before sandbox checks: %s", out)
+	}
+	for _, label := range []string{"GitHub", "GitHub API", "OpenAI", "Anthropic", "example.com", "raw IP 1.1.1.1", "other host port", "host port 22"} {
+		if !strings.Contains(out.String(), "[PASS] "+label+" is blocked (confirmed by sbx policy log)") {
+			t.Errorf("verify missed the forward denial for %s", label)
+		}
 	}
 	if missingFile(stamp) || len(fake.sandboxes) != 0 {
 		t.Fatalf("verify failed to record success or clean up the sandbox: %s", out)

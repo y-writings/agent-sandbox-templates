@@ -272,6 +272,9 @@ func (v *verification) checkCredentials() {
 	if err != nil || json.Unmarshal(raw, &report) != nil {
 		v.check(false, "could not read the guest credential probe result")
 	} else {
+		if report.MCP == "guest-env-set-route-unverified" {
+			report.MCP = v.checkMCPInventory()
+		}
 		v.check(report.Offline, "PI_OFFLINE=1 inside the sandbox")
 		for _, check := range []struct {
 			label, status string
@@ -279,10 +282,13 @@ func (v *verification) checkCredentials() {
 		}{
 			{"SSH agent socket", report.SSH, []string{"absent", "empty", "invalid"}, []string{"reachable"}},
 			{"GH_TOKEN", report.GitHub, []string{"absent-or-empty", "placeholder"}, []string{"unexpected"}},
-			{"MCP sentinel and gateway", report.MCP, []string{"absent", "empty", "placeholder", "reference-absent", "reference-empty"}, []string{"guest-env-set-route-unverified", "reference-set"}},
+			{"MCP sentinel and gateway", report.MCP, []string{"absent", "empty", "placeholder", "reference-absent", "reference-empty"}, []string{
+				"guest-env-set-route-unverified", "reference-set", "gateway-dynamic", "gateway-servers-present", "gateway-static-empty-tools-unverified",
+			}},
 			{"indexed Git configuration", report.Git, []string{"absent", "ignore-only"}, []string{
 				"parameters-present", "indexed-malformed", "indexed-credential", "indexed-auth-header", "indexed-include", "indexed-unrecognized",
-				"include-unreadable", "include-credential", "include-auth-header", "include-include", "include-unrecognized", "include-ignore-mismatch",
+				"include-unreadable", "include-credential", "include-auth-header", "include-include", "include-conditional", "include-unrecognized", "include-ignore-mismatch",
+				"nested-include-unreadable", "nested-include-credential", "nested-include-auth-header", "nested-include-include", "nested-include-unrecognized", "nested-include-ignore-mismatch",
 			}},
 			{"other guest credentials", report.Other, []string{"absent"}, []string{"unexpected"}},
 			{"credential and MCP files in the sandbox home", report.Files, []string{"absent"}, []string{"present"}},
@@ -297,6 +303,46 @@ func (v *verification) checkCredentials() {
 	}
 	raw, err = v.guest("mount")
 	v.check(err == nil && !strings.Contains(strings.ToLower(string(raw)), "skills"), "no skills mount inside the sandbox")
+}
+
+func (v *verification) checkMCPInventory() string {
+	ctx, cancel := context.WithTimeout(v.a.ctx, 5*time.Second)
+	defer cancel()
+	audit := *v.a
+	audit.ctx = ctx
+	raw, err := audit.sbxOutput("inspect", v.name)
+	if err != nil {
+		return "guest-env-set-route-unverified"
+	}
+	return mcpInventoryStatus(string(raw))
+}
+
+func mcpInventoryStatus(raw string) string {
+	fields := make(map[string]string)
+	for _, line := range strings.Split(raw, "\n") {
+		key, value, ok := strings.Cut(strings.TrimSpace(line), ":")
+		if !ok || key != "MCP mode" && key != "MCP servers" {
+			continue
+		}
+		if _, exists := fields[key]; exists {
+			return "guest-env-set-route-unverified"
+		}
+		fields[key] = strings.TrimSpace(value)
+	}
+	if fields["MCP mode"] == "dynamic" {
+		return "gateway-dynamic"
+	}
+	switch fields["MCP servers"] {
+	case "", "-":
+	case "none":
+		if fields["MCP mode"] == "static" {
+			// The registered server list does not cover built-in gateway tools.
+			return "gateway-static-empty-tools-unverified"
+		}
+	default:
+		return "gateway-servers-present"
+	}
+	return "guest-env-set-route-unverified"
 }
 
 func (v *verification) checkGit() error {

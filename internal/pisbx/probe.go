@@ -51,9 +51,10 @@ func probeResponse(raw string) (int, string) {
 }
 
 type policyLogEntry struct {
-	Host   string `json:"host"`
-	Reason string `json:"reason"`
-	Count  int64  `json:"count"`
+	Host      string `json:"host"`
+	ProxyType string `json:"proxy_type"`
+	Reason    string `json:"reason"`
+	Count     int64  `json:"count"`
 }
 
 type policySnapshot struct {
@@ -80,17 +81,23 @@ func (v *verification) blockedLog() (policySnapshot, bool) {
 	return snapshot, true
 }
 
-// A new aggregate for just the authority could belong to another request.
-// Require the one-use request URI in the sandbox's blocked log.
-func markedRefusal(before, after policySnapshot, target *url.URL) bool {
-	port := target.Port()
+func probeAuthority(entry policyLogEntry, target *url.URL) bool {
+	authority, _, _ := strings.Cut(entry.Host, "/")
+	host, port := target.Hostname(), target.Port()
 	if port == "" {
 		port = "443"
+		if target.Scheme == "http" {
+			port = "80"
+		}
 	}
+	return authority == net.JoinHostPort(host, port) ||
+		host == "host.docker.internal" && authority == net.JoinHostPort("localhost", port)
+}
+
+func markedRefusal(before, after policySnapshot, target *url.URL) bool {
 	matches := func(entry policyLogEntry) bool {
-		suffix := target.RequestURI()
-		return entry.Host == net.JoinHostPort(target.Hostname(), port)+suffix ||
-			target.Hostname() == "host.docker.internal" && entry.Host == net.JoinHostPort("localhost", port)+suffix
+		_, path, ok := strings.Cut(entry.Host, "/")
+		return ok && "/"+path == target.RequestURI() && probeAuthority(entry, target)
 	}
 	if slices.ContainsFunc(before.Blocked, matches) || slices.ContainsFunc(after.Allowed, matches) {
 		return false
@@ -107,11 +114,31 @@ func markedRefusal(before, after policySnapshot, target *url.URL) bool {
 	return found
 }
 
-func blockedCount(entries []policyLogEntry, target *url.URL, dns bool) int64 {
-	port := target.Port()
-	if port == "" {
-		port = "443" // All denied HTTPS probes without an explicit port use 443.
+// The fresh verification sandbox sends one probe at a time and never starts
+// pi. sbx v0.55.0 forward-proxy default denials are recorded by authority.
+// An existing event, a second event, or an allow at any path makes the
+// aggregate ambiguous for this probe.
+func forwardDefaultRefusal(before, after policySnapshot, target *url.URL) bool {
+	matches := func(entry policyLogEntry) bool { return probeAuthority(entry, target) }
+	if slices.ContainsFunc(before.Blocked, matches) || slices.ContainsFunc(before.Allowed, matches) ||
+		slices.ContainsFunc(after.Allowed, matches) {
+		return false
 	}
+	found := false
+	for _, entry := range after.Blocked {
+		if !matches(entry) {
+			continue
+		}
+		if found || strings.Contains(entry.Host, "/") || entry.Count != 1 || entry.ProxyType != "forward" ||
+			!strings.EqualFold(entry.Reason, "no matching allow rule (default deny)") {
+			return false
+		}
+		found = true
+	}
+	return found
+}
+
+func blockedCount(entries []policyLogEntry, target *url.URL, dns bool) int64 {
 	var count int64
 	for _, entry := range entries {
 		if entry.Count <= 0 {
@@ -124,11 +151,10 @@ func blockedCount(entries []policyLogEntry, target *url.URL, dns bool) int64 {
 			}
 			continue
 		}
-		authority, path, _ := strings.Cut(entry.Host, "/")
-		if authority != net.JoinHostPort(host, port) &&
-			!(host == "host.docker.internal" && authority == net.JoinHostPort("localhost", port)) {
+		if !probeAuthority(entry, target) {
 			continue
 		}
+		_, path, _ := strings.Cut(entry.Host, "/")
 		if path == "" || "/"+path == target.Path || "/"+path == target.RequestURI() {
 			count += entry.Count
 		}
@@ -201,9 +227,9 @@ func (v *verification) checkDenied(label, method, address, payload string) {
 			v.check(false, fmt.Sprintf("%s policy denial could not be confirmed (%s, incomplete policy log)", label, reason))
 			return
 		}
-		confirmed = marked && markedRefusal(before, after, target)
+		confirmed = marked && (markedRefusal(before, after, target) || forwardDefaultRefusal(before, after, target))
 		if !confirmed {
-			v.check(false, fmt.Sprintf("%s policy denial could not be confirmed (%s, no unique new refusal for this request URI)", label, reason))
+			v.check(false, fmt.Sprintf("%s policy denial could not be confirmed (%s, no unique new URI or forward-proxy refusal)", label, reason))
 			return
 		}
 	} else {
