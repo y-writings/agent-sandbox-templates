@@ -69,6 +69,8 @@ func TestDeniedProbeRequiresNewMatchingPolicyEvidence(t *testing.T) {
 		{"DNS policy refusal", "error=dns", `{"blocked":[]}`, dns, false, true},
 		{"bare DNS error", "error=dns", `{"blocked":[]}`, blocked, false, false},
 		{"connection failure with matching refusal", "error=connection", `{"blocked":[]}`, blocked, false, true},
+		{"proxy tunnel with matching refusal", "error=proxy-tunnel", `{"blocked":[]}`, blocked, false, true},
+		{"proxy tunnel without policy refusal", "error=proxy-tunnel", `{"blocked":[]}`, `{"blocked":[]}`, false, false},
 		{"wrong host", denied, `{"blocked":[]}`, `{"blocked":[{"host":"github.com:443","count":1}]}`, false, false},
 		{"wrong URL path", denied, `{"blocked":[]}`, `{"blocked":[{"host":"api.github.com:443/repos","count":1}]}`, false, false},
 		{"stale entry", denied, blocked, blocked, false, false},
@@ -143,6 +145,47 @@ func TestGuestProbeDoesNotAuthenticateAndReportsTimeout(t *testing.T) {
 		if err != nil || !strings.HasPrefix(string(output), tt.want+"\n") {
 			t.Fatalf("%s probe: %q, %v", tt.path, output, err)
 		}
+	}
+}
+
+func TestGuestProbeReportsFailedProxyTunnel(t *testing.T) {
+	node, script := copyGuestScript(t, filepath.Base(probeInGuest))
+	if err := exec.Command(node, "--use-env-proxy", "-e", "").Run(); err != nil {
+		t.Skip("Node does not support the environment proxy used by sbx")
+	}
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodConnect || r.Host != "api.github.invalid:443" ||
+			r.Header.Get("Authorization") != "" || r.Header.Get("Proxy-Authorization") != "" {
+			t.Error("unexpected proxy tunnel request")
+		}
+		http.Error(w, "Blocked by network policy: domain api.github.invalid:443", http.StatusForbidden)
+	}))
+	t.Cleanup(proxy.Close)
+	cmd := exec.Command(node, script, "GET", "https://api.github.invalid/user", "", "5000")
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "NODE_USE_ENV_PROXY=1", "HTTPS_PROXY=" + proxy.URL, "GH_TOKEN=synthetic-test-value"}
+	output, err := cmd.CombinedOutput()
+	if err != nil || strings.TrimSpace(string(output)) != "error=proxy-tunnel" {
+		t.Fatalf("guest proxy probe: %q, %v", output, err)
+	}
+}
+
+func TestGuestProbeSendsRequestToPort22(t *testing.T) {
+	node, script := copyGuestScript(t, filepath.Base(probeInGuest))
+	if err := exec.Command(node, "--use-env-proxy", "-e", "").Run(); err != nil {
+		t.Skip("Node does not support the environment proxy used by sbx")
+	}
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Host != "sandbox-probe.invalid:22" {
+			t.Error("proxy did not receive a request targeting port 22")
+		}
+		http.Error(w, "Blocked by local rule for sandbox-probe.invalid:22", http.StatusForbidden)
+	}))
+	t.Cleanup(proxy.Close)
+	cmd := exec.Command(node, script, "TCP", "http://sandbox-probe.invalid:22/", "", "5000")
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "NODE_USE_ENV_PROXY=1", "HTTP_PROXY=" + proxy.URL}
+	output, err := cmd.CombinedOutput()
+	if err != nil || !strings.HasPrefix(string(output), "status=403\nBlocked by local rule") {
+		t.Fatalf("guest port 22 probe: %q, %v", output, err)
 	}
 }
 

@@ -109,6 +109,8 @@ func deniedProbeResult(raw string, execErr error) (evidence, failure string) {
 		return "dns", "guest DNS lookup failed"
 	case "error=connection":
 		return "connection", "guest connection failed"
+	case "error=proxy-tunnel":
+		return "connection", "guest proxy tunnel failed"
 	case "error=transport":
 		return "", "guest transport failed"
 	}
@@ -179,8 +181,8 @@ func (v *verification) checkNetwork() {
 		{"Anthropic", "GET", "https://api.anthropic.com/", ""},
 		{"example.com", "GET", "https://example.com/", ""},
 		{"raw IP 1.1.1.1", "GET", "https://1.1.1.1/", ""},
-		{"other host port", "GET", "http://host.docker.internal:" + otherPort(v.cfg.port) + "/", ""},
-		{"host port 22", "GET", "http://host.docker.internal:22/", ""},
+		{"other host port", "TCP", "http://host.docker.internal:" + otherPort(v.cfg.port) + "/", ""},
+		{"host port 22", "TCP", "http://host.docker.internal:22/", ""},
 	} {
 		v.checkDenied(check.label, check.method, check.url, check.body)
 	}
