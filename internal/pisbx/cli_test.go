@@ -7,8 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -27,6 +29,8 @@ type fakeSBX struct {
 	badStatus, dirty, badKit    bool
 	balanced, uninitialized     bool
 	directInspect, simulateVM   bool
+	inspectRepo                 string
+	blocked                     []policyLogEntry
 }
 
 func newTestApp(t *testing.T) (*app, *fakeSBX, *bytes.Buffer) {
@@ -96,6 +100,7 @@ func (s *fakeSBX) run(ctx context.Context, stdin io.Reader, out, stderr io.Write
 			return errors.New("create missing name")
 		}
 		sandbox, host := args[index+1], args[len(args)-1]
+		s.inspectRepo = host
 		s.sandboxes[sandbox] = ""
 		if s.simulateVM {
 			guest := filepath.Join(filepath.Dir(host), "clone")
@@ -112,7 +117,11 @@ func (s *fakeSBX) run(ctx context.Context, stdin io.Reader, out, stderr io.Write
 			fmt.Fprintln(out, sandbox)
 		}
 	case "inspect":
-		return json.NewEncoder(out).Encode(map[string]any{"clone": !s.directInspect, "cpus": 2, "memory": "2g"})
+		view := map[string]any{"workspace": s.inspectRepo, "cpus": 2, "memory": "2g", "auth_mode": "none"}
+		if !s.directInspect {
+			view["source_repo_dir"] = s.inspectRepo
+		}
+		return json.NewEncoder(out).Encode(view)
 	case "exec":
 		if args[1] == "-it" {
 			return nil
@@ -126,6 +135,8 @@ func (s *fakeSBX) run(ctx context.Context, stdin io.Reader, out, stderr io.Write
 
 func (s *fakeSBX) policy(out, stderr io.Writer, args []string) error {
 	switch args[0] {
+	case "log":
+		return json.NewEncoder(out).Encode(map[string]any{"blocked": s.blocked, "allowed": nil})
 	case "ls":
 		kindAt := slices.Index(args, "--type")
 		if kindAt < 0 || kindAt+1 >= len(args) || args[kindAt+1] != "network" && args[kindAt+1] != "http" {
@@ -186,15 +197,17 @@ func (s *fakeSBX) guest(ctx context.Context, out, stderr io.Writer, guest string
 		}
 		return runCommand(ctx, nil, out, stderr, "git", append([]string{"-C", guest}, args[3:]...)...)
 	case "node":
+		if args[1] == credentialsInGuest {
+			fmt.Fprintln(out, `{"offline":true,"ssh":"absent","github":"placeholder","mcp":"reference-absent","git":"ignore-only","other":"absent","files":"absent"}`)
+			return nil
+		}
 		method, target, body := args[2], args[3], args[4]
 		switch {
 		case method == "DNS":
 			fmt.Fprintln(out, "dns=fail")
 		case method == "UDP":
 			fmt.Fprintln(out, "udp=none")
-		case strings.Contains(target, "/api/"):
-			fmt.Fprintln(out, "status=403\nblocked by policy")
-		case strings.HasSuffix(target, "/v1/models"):
+		case strings.HasSuffix(target, "/v1/models") && !strings.Contains(target, "/api/"):
 			fmt.Fprintln(out, "status=200\n"+modelResponse)
 		case strings.HasSuffix(target, "/v1/chat/completions"):
 			if strings.Contains(body, `"stream":true`) {
@@ -204,10 +217,17 @@ func (s *fakeSBX) guest(ctx context.Context, out, stderr io.Writer, guest string
 {"choices":[{"message":{"content":"ok"}}]}`)
 			}
 		default:
-			fmt.Fprintln(out, "error=network unreachable")
+			u, err := url.Parse(target)
+			if err != nil {
+				return err
+			}
+			port := u.Port()
+			if port == "" {
+				port = "443"
+			}
+			s.blocked = append(s.blocked, policyLogEntry{Host: net.JoinHostPort(u.Hostname(), port) + u.Path, Count: 1})
+			fmt.Fprintln(out, "status=403\nDenied by HTTP policy")
 		}
-	case "env":
-		fmt.Fprintln(out, "PI_OFFLINE=1")
 	case "sh":
 		if strings.Contains(args[2], "git checkout") {
 			for _, gitArgs := range [][]string{{"checkout", "-qb", "verify/inside"}, {"commit", "--allow-empty", "-qm", "inside"}} {
@@ -521,6 +541,7 @@ func TestAttachChecksSavedAndLiveCloneModeAndPort(t *testing.T) {
 	putFile(t, path, "mode=direct\nrepo="+repo+"\nport=5678\n")
 	requireError(t, a.execute([]string{"attach", "old-port"}), "invalid clone-mode record")
 	putFile(t, path, "mode=clone\nrepo="+repo+"\nport=5678\n")
+	fake.inspectRepo = repo
 	fake.directInspect = true
 	requireError(t, a.execute([]string{"attach", "old-port"}), "does not report clone mode")
 	if fake.called("exec") || fake.called("create") {

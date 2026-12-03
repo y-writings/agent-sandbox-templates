@@ -38,7 +38,7 @@ if (method === "DNS") {
     }, Math.min(timeoutMs, 8000));
   });
 } else {
-  const timer = setTimeout(() => finish("error=timeout", 2), timeoutMs);
+  const timer = setTimeout(() => finish("error=timeout", 0), timeoutMs);
   fetch(target, {
     method,
     headers: extra ? { "content-type": "application/json" } : undefined,
@@ -54,7 +54,15 @@ if (method === "DNS") {
     })
     .catch((err) => {
       clearTimeout(timer);
-      const reason = err && err.message ? err.message : String(err);
-      finish("error=" + reason, 2);
+      const code = err?.cause?.code;
+      if (err?.name === "TimeoutError" || ["ETIMEDOUT", "UND_ERR_CONNECT_TIMEOUT", "UND_ERR_HEADERS_TIMEOUT", "UND_ERR_BODY_TIMEOUT"].includes(code)) {
+        finish("error=timeout", 0);
+      } else if (code === "ENOTFOUND") {
+        finish("error=dns", 0);
+      } else if (["ECONNRESET", "ECONNREFUSED", "EPIPE", "UND_ERR_SOCKET"].includes(code)) {
+        finish("error=connection", 0);
+      } else {
+        finish("error=transport", 0);
+      }
     });
 }

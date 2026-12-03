@@ -16,9 +16,10 @@ import (
 )
 
 const (
-	kitSource    = "templates/pi/kit"
-	agentDir     = "files/home/.pi/agent"
-	probeInGuest = "/home/agent/pi-sbx-probe.js"
+	kitSource          = "templates/pi/kit"
+	agentDir           = "files/home/.pi/agent"
+	probeInGuest       = "/home/agent/pi-sbx-probe.js"
+	credentialsInGuest = "/home/agent/pi-sbx-credentials.js"
 )
 
 var (

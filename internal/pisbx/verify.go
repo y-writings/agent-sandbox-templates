@@ -1,16 +1,17 @@
 package pisbx
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 type verification struct {
@@ -114,7 +115,7 @@ func (a *app) verify(keep bool) (err error) {
 		return err
 	}
 	var stamp strings.Builder
-	for _, key := range []string{"sbx_version", "image", "port", "rules"} {
+	for _, key := range []string{"verification", "sbx_version", "image", "port", "rules"} {
 		fmt.Fprintf(&stamp, "%s=%s\n", key, values[key])
 	}
 	if err := writeFile(stampPath, []byte(stamp.String())); err != nil {
@@ -213,15 +214,14 @@ touch /run/sandbox/source/.git/pi-sbx-write-test 2>&1 || true`)
 	raw, err = v.guest("mount")
 	v.check(err == nil && !strings.Contains(string(raw), "docker.sock"), "no docker.sock mount inside the sandbox")
 
-	raw, err = a.sbxOutput("inspect", v.name, "--json")
-	var data any
-	if err == nil {
-		err = json.Unmarshal(raw, &data)
+	data, inspectErr := a.inspectWorkspace(v.name, v.repo)
+	v.check(inspectErr == nil, "inspect reports clone mode")
+	if inspectErr != nil {
+		a.warn("%v", inspectErr)
 	}
-	v.check(err == nil && inspectClone(data), "inspect reports clone mode")
 	cpu, memory := inspectResources(data, v.cfg)
-	v.check(err == nil && cpu, fmt.Sprintf("inspect shows the configured CPU limit (%d)", v.cfg.cpus))
-	v.check(err == nil && memory, fmt.Sprintf("inspect shows the configured memory limit (%s)", v.cfg.memory))
+	v.check(cpu, fmt.Sprintf("inspect shows the configured CPU limit (%d)", v.cfg.cpus))
+	v.check(memory, fmt.Sprintf("inspect shows the configured memory limit (%s)", v.cfg.memory))
 
 	before, beforeErr := v.guestTip()
 	writeErr = os.WriteFile(filepath.Join(v.repo, "README"), []byte("base\nlater host commit\n"), 0600)
@@ -257,37 +257,41 @@ func inspectResources(data any, cfg config) (cpu, memory bool) {
 	return cpu, memory
 }
 
-var secretEnv = regexp.MustCompile(`(?i)(KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL|AWS_|GITHUB|ANTHROPIC|OPENAI|HF_)`)
-
 func (v *verification) checkCredentials() {
 	a := v.a
 	a.say("credentials and host integration")
-	raw, err := v.guest("env")
-	lines := strings.Split(string(raw), "\n")
-	v.check(err == nil && slices.Contains(lines, "PI_OFFLINE=1"), "PI_OFFLINE=1 inside the sandbox")
-	var secrets []string
-	ssh := false
-	for _, line := range lines {
-		name, _, ok := strings.Cut(line, "=")
-		if !ok {
-			continue
-		}
-		if name == "SSH_AUTH_SOCK" {
-			ssh = true
-		}
-		if secretEnv.MatchString(name) {
-			secrets = append(secrets, name)
+	ctx, cancel := context.WithTimeout(a.ctx, 20*time.Second)
+	defer cancel()
+	probe := *a
+	probe.ctx = ctx
+	raw, err := probe.sbxOutput("exec", v.name, "--", "node", credentialsInGuest)
+	var report struct {
+		Offline                             bool
+		SSH, GitHub, MCP, Git, Other, Files string
+	}
+	if err != nil || json.Unmarshal(raw, &report) != nil {
+		v.check(false, "could not read the guest credential probe result")
+	} else {
+		v.check(report.Offline, "PI_OFFLINE=1 inside the sandbox")
+		for _, check := range []struct {
+			label, status string
+			safe, unsafe  []string
+		}{
+			{"SSH agent socket", report.SSH, []string{"absent", "empty", "invalid"}, []string{"reachable"}},
+			{"GH_TOKEN", report.GitHub, []string{"absent-or-empty", "placeholder"}, []string{"unexpected"}},
+			{"MCP sentinel and gateway", report.MCP, []string{"absent", "empty", "placeholder", "reference-absent", "reference-empty"}, []string{"gateway-configured", "reference-set"}},
+			{"indexed Git configuration", report.Git, []string{"absent", "ignore-only"}, []string{"unexpected"}},
+			{"other guest credentials", report.Other, []string{"absent"}, []string{"unexpected"}},
+			{"credential and MCP files in the sandbox home", report.Files, []string{"absent"}, []string{"present"}},
+		} {
+			safe := slices.Contains(check.safe, check.status)
+			status := "undetermined"
+			if safe || slices.Contains(check.unsafe, check.status) {
+				status = check.status
+			}
+			v.check(safe, fmt.Sprintf("%s (%s)", check.label, status))
 		}
 	}
-	v.check(err == nil && !ssh, "SSH_AUTH_SOCK is absent")
-	v.check(err == nil && len(secrets) == 0, "no secret-looking environment variable names")
-	if len(secrets) > 0 {
-		a.info("secret-looking names: %s", strings.Join(secrets, ", "))
-	}
-	_, err = v.guestShell(`test ! -e "$HOME/.ssh" && test ! -e "$HOME/.aws" &&
-test ! -e "$HOME/.config/gh" && test ! -e "$HOME/.pi/agent/auth.json" &&
-test ! -e "$HOME/.pi/agent/mcp.json"`)
-	v.check(err == nil, "no ssh, gh, aws, or pi auth/MCP files in the sandbox home")
 	raw, err = v.guest("mount")
 	v.check(err == nil && !strings.Contains(strings.ToLower(string(raw)), "skills"), "no skills mount inside the sandbox")
 }
