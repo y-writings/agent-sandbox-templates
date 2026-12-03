@@ -151,7 +151,7 @@ func (s *fakeSBX) policy(out, stderr io.Writer, args []string) error {
 					port = strings.TrimPrefix(call[index+2], "localhost:")
 				}
 			}
-			fmt.Fprintf(out, `[{"resource":"localhost:%s","method":"GET,HEAD","path":"/v1/models"},{"resource":"localhost:%s","method":"POST","path":"/v1/chat/completions"}]`, port, port)
+			fmt.Fprintln(out, strings.ReplaceAll(sbxHTTPAllows, "localhost:1234", "localhost:"+port))
 			return nil
 		}
 		fmt.Fprintln(out, "[]")
