@@ -18,16 +18,15 @@ import (
 )
 
 func TestConfig(t *testing.T) {
-	t.Setenv("HOME", "/home/example")
 	cfg, err := parseConfig("# settings\nrepo='~/work with spaces'\nmodel_id=local/model:v1+quant\ncontext_window=8192\nmax_tokens=256\nmemory=512m")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := (config{repo: "/home/example/work with spaces", port: "1234", model: "local/model:v1+quant", memory: "512m", cpus: 4, contextWindow: 8192, maxTokens: 256}); cfg != want {
+	if want := (config{port: "1234", model: "local/model:v1+quant", memory: "512m", cpus: 4, contextWindow: 8192, maxTokens: 256}); cfg != want {
 		t.Fatalf("parsed config %#v, want %#v", cfg, want)
 	}
 	for _, invalid := range []string{
-		"allow_hosts=github.com", "rep o=/checkout", "repo=relative", "repo=/x\x00z", "cpus=0", "cpus=33",
+		"allow_hosts=github.com", "rep o=/checkout", "repo=/x\x00z", "cpus=0", "cpus=33",
 		"model_id=$(id)", "model_id=bad model", "model_id=foo`id`", "lmstudio_port=65536", "lmstudio_port=-1",
 		"lmstudio_port=0", "memory=64g", "memory=511m", "context_window=2000001", "max_tokens=200001",
 		"context_window=8\nmax_tokens=9", "repo=/x\r\n",

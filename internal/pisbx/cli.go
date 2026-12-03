@@ -30,6 +30,9 @@ const help = `pi-sbx — run pi inside Docker Sandboxes, talking only to host LM
 Setup is never implied by another command. Until setup has finished,
 every other command exits with an error and points here. Config is
 $PI_SBX_HOME/config.env (default ~/.config/pi-sbx/config.env).
+
+pi-sbx run uses the Git checkout containing the working directory.
+pi-sbx attach uses the checkout recorded when the sandbox was created.
 `
 
 type commandRunner func(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer, name string, args ...string) error

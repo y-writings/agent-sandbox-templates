@@ -264,10 +264,10 @@ func putFile(t *testing.T, path, data string) {
 	}
 }
 
-func putConfig(t *testing.T, a *app, repo, port string) {
+func putConfig(t *testing.T, a *app, port string) {
 	t.Helper()
-	putFile(t, filepath.Join(a.home, "config.env"), fmt.Sprintf(
-		"repo=%s\nlmstudio_port=%s\nmodel_id=test-model\ncontext_window=8192\nmax_tokens=256\ncpus=2\nmemory=2g\n", repo, port))
+	putFile(t, filepath.Join(a.home, "config.env"),
+		"lmstudio_port="+port+"\nmodel_id=test-model\ncontext_window=8192\nmax_tokens=256\ncpus=2\nmemory=2g\n")
 	putFile(t, filepath.Join(a.home, "setup.stamp"), "2026-11-30T13:45:00Z\n")
 }
 
@@ -363,8 +363,16 @@ func TestSetupIsExplicitAndDiscoversOneModel(t *testing.T) {
 
 func TestBuildAndRunFailClosed(t *testing.T) {
 	a, fake, out := newTestApp(t)
-	repo := makeTestRepo(t)
-	putConfig(t, a, repo, "1234")
+	repo, err := filepath.EvalSymlinks(makeTestRepo(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	subdir := filepath.Join(repo, "nested", "path")
+	if err := os.MkdirAll(subdir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(subdir)
+	putConfig(t, a, "1234")
 	if err := a.execute([]string{"build"}); err != nil {
 		t.Fatalf("build: %v\n%s", err, out)
 	}
@@ -443,6 +451,15 @@ func TestBuildAndRunFailClosed(t *testing.T) {
 
 	a.terminal = true
 	fake.calls = nil
+	t.Chdir(t.TempDir())
+	putFile(t, filepath.Join(repo, ".env"), "example")
+	requireError(t, a.execute([]string{"attach", "test-run"}), "secret-looking path")
+	if fake.called("exec") {
+		t.Fatalf("attach started pi before checking the saved repo: %v", fake.calls)
+	}
+	if err := os.Remove(filepath.Join(repo, ".env")); err != nil {
+		t.Fatal(err)
+	}
 	if err := a.execute([]string{"attach", "test-run"}); err != nil {
 		t.Fatalf("attach: %v\n%s", err, out)
 	}
@@ -451,10 +468,48 @@ func TestBuildAndRunFailClosed(t *testing.T) {
 	}
 }
 
+func TestRunUsesCheckoutWithLegacyConfig(t *testing.T) {
+	a, fake, _ := newTestApp(t)
+	repo, err := filepath.EvalSymlinks(makeTestRepo(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	putConfig(t, a, "1234")
+	path := filepath.Join(a.home, "config.env")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	putFile(t, path, string(raw)+"repo=/previous/checkout\n")
+	if err := a.execute([]string{"build"}); err != nil {
+		t.Fatal(err)
+	}
+	putVerified(t, a, "1234")
+	a.terminal = true
+	t.Chdir(t.TempDir())
+	requireError(t, a.execute([]string{"run", "--name", "outside"}), "run pi-sbx from inside a Git repository")
+	if fake.called("create") || fake.called("exec") {
+		t.Fatalf("run outside a checkout invoked create or exec: %v", fake.calls)
+	}
+	t.Chdir(repo)
+	if err := a.execute(nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, call := range fake.calls {
+		if len(call) > 1 && call[1] == "create" {
+			if got := call[len(call)-1]; got != repo {
+				t.Fatalf("clone source = %q, want %q", got, repo)
+			}
+			return
+		}
+	}
+	t.Fatal("default command did not create a sandbox")
+}
+
 func TestAttachChecksSavedAndLiveCloneModeAndPort(t *testing.T) {
 	a, fake, _ := newTestApp(t)
 	repo := makeTestRepo(t)
-	putConfig(t, a, repo, "5678")
+	putConfig(t, a, "5678")
 	if err := a.execute([]string{"build"}); err != nil {
 		t.Fatal(err)
 	}
@@ -484,7 +539,7 @@ func TestCollectAndPreserveKeepHostBranch(t *testing.T) {
 	testGit(t, guest, "commit", "-qm", "guest change")
 	tip := testGit(t, guest, "rev-parse", "HEAD")
 	testGit(t, host, "remote", "add", "sandbox-kept", guest)
-	putConfig(t, a, host, "1234")
+	putConfig(t, a, "1234")
 	putFile(t, a.statePath("kept"), "mode=clone\nrepo="+host+"\nport=1234\n")
 	fake.sandboxes["kept"] = guest
 	fake.dirty = true
@@ -521,7 +576,7 @@ func TestRemoveFetchFailureRequiresExplicitDiscard(t *testing.T) {
 	a, fake, _ := newTestApp(t)
 	host := makeTestRepo(t)
 	testGit(t, host, "remote", "add", "sandbox-broken", filepath.Join(t.TempDir(), "missing"))
-	putConfig(t, a, host, "1234")
+	putConfig(t, a, "1234")
 	putFile(t, a.statePath("broken"), "mode=clone\nrepo="+host+"\nport=1234\n")
 	for _, args := range [][]string{{"rm", "broken"}, {"rm", "broken", "--preserve"}} {
 		requireError(t, a.execute(args), "commits could not be fetched")
@@ -545,7 +600,7 @@ func TestSafeRemovalRejectsDetachedGuestHead(t *testing.T) {
 	testGit(t, guest, "checkout", "--detach", "-q")
 	testGit(t, guest, "commit", "--allow-empty", "-qm", "detached work")
 	testGit(t, host, "remote", "add", "sandbox-detached", guest)
-	putConfig(t, a, host, "1234")
+	putConfig(t, a, "1234")
 	putFile(t, a.statePath("detached"), "mode=clone\nrepo="+host+"\nport=1234\n")
 	fake.sandboxes["detached"] = guest
 
@@ -566,7 +621,7 @@ func TestSafeRemovalWaitsForPiAndStopsGuestWriters(t *testing.T) {
 	guest := t.TempDir()
 	testGit(t, host, "clone", "-q", host, guest)
 	testGit(t, host, "remote", "add", "sandbox-active", guest)
-	putConfig(t, a, host, "1234")
+	putConfig(t, a, "1234")
 	putFile(t, a.statePath("active"), "mode=clone\nrepo="+host+"\nport=1234\n")
 	fake.sandboxes["active"] = guest
 
@@ -592,7 +647,8 @@ func TestSafeRemovalWaitsForPiAndStopsGuestWriters(t *testing.T) {
 func TestVerifyStampAndSandboxCleanup(t *testing.T) {
 	a, fake, out := newTestApp(t)
 	port := lmPort(t)
-	putConfig(t, a, makeTestRepo(t), port)
+	t.Chdir(t.TempDir())
+	putConfig(t, a, port)
 	putVerified(t, a, port)
 	fake.driftedBrowser = true
 	requireError(t, a.execute([]string{"verify"}), "browser.enabled")

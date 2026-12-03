@@ -40,8 +40,8 @@ approval` prompt:
 
 ### Not protected
 
-- **Files inside the git root**: Everything inside `repo` is readable in the VM,
-  including gitignored files, `.git`, and uncommitted files at
+- **Files inside the git root**: Everything inside the checkout is readable in
+  the VM, including gitignored files, `.git`, and uncommitted files at
   `/run/sandbox/source`. The pre-create guard blocks secret-like filenames,
   escaping or Docker-socket symlinks, credential-shaped text in `.git/config`
   and `.gitmodules`, and secret-like names in git history—but it does not scan

@@ -38,7 +38,7 @@ func (a *app) guardRepo(repo string) error {
 		return fmt.Errorf("repo is not a git checkout: %s: %w", repo, err)
 	}
 	if gitDir.Mode().IsRegular() {
-		return fmt.Errorf("repo is a linked git worktree (%s/.git is a file). Point repo at the main checkout", repo)
+		return fmt.Errorf("repo is a linked git worktree (%s/.git is a file). Use the main checkout", repo)
 	}
 	if !gitDir.IsDir() {
 		return fmt.Errorf("repo has no .git directory: %s", repo)

@@ -17,7 +17,7 @@ import (
 )
 
 type config struct {
-	repo, port, model, memory      string
+	port, model, memory            string
 	cpus, contextWindow, maxTokens int
 }
 
@@ -53,7 +53,7 @@ func (a *app) loadConfig() (config, error) {
 
 func parseConfig(raw string) (config, error) {
 	values := map[string]string{
-		"repo": "", "lmstudio_port": "1234", "model_id": "",
+		"lmstudio_port": "1234", "model_id": "",
 		"context_window": "", "max_tokens": "", "cpus": "4", "memory": "8g",
 	}
 	for i, line := range strings.Split(raw, "\n") {
@@ -70,6 +70,10 @@ func parseConfig(raw string) (config, error) {
 			return config{}, fmt.Errorf("line %d: command substitution is not allowed", i+1)
 		case strings.ContainsAny(value, "\r\x00"):
 			return config{}, fmt.Errorf("line %d: value contains a carriage return or NUL", i+1)
+		}
+		if key == "repo" {
+			// Accept legacy configs while run discovers its checkout from Git.
+			continue
 		}
 		if _, known := values[key]; !known {
 			return config{}, fmt.Errorf("line %d: unknown key %q (config cannot add hosts, mounts, or a run mode)", i+1, key)
@@ -102,22 +106,11 @@ func parseConfig(raw string) (config, error) {
 	if !validMemory(memory) {
 		return config{}, errors.New("memory must look like 512m or 8g and be from 512m to 32g")
 	}
-	repo := values["repo"]
-	if repo == "~" || strings.HasPrefix(repo, "~/") {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return config{}, err
-		}
-		repo = home + strings.TrimPrefix(repo, "~")
-	}
-	if repo != "" && !filepath.IsAbs(repo) {
-		return config{}, errors.New("repo must be an absolute path")
-	}
 	model := values["model_id"]
 	if model != "" && !modelID.MatchString(model) {
 		return config{}, errors.New("model_id has characters this template does not accept")
 	}
-	return config{repo: repo, port: port, model: model, memory: memory, cpus: cpus, contextWindow: contextWindow, maxTokens: maxTokens}, nil
+	return config{port: port, model: model, memory: memory, cpus: cpus, contextWindow: contextWindow, maxTokens: maxTokens}, nil
 }
 
 func configNumber(key, raw string, maximum int, optional bool) (int, error) {
@@ -159,8 +152,6 @@ func (a *app) loadKitConfig() (config, string, error) {
 	}
 	var missing string
 	switch {
-	case cfg.repo == "":
-		missing = "repo"
 	case cfg.model == "":
 		missing = "model_id"
 	case cfg.contextWindow == 0:
