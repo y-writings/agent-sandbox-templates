@@ -197,6 +197,9 @@ func policyRows(raw []byte) ([]any, bool) {
 func collectAllows(value any, host string, seen map[route]bool) bool {
 	switch value := value.(type) {
 	case map[string]any:
+		if _, ok := value["http_targets"]; ok {
+			return collectSBXHTTPAllow(value, host, seen)
+		}
 		var hosts, methods, paths []string
 		for key, child := range value {
 			var field *[]string
@@ -253,6 +256,63 @@ func collectAllows(value any, host string, seen map[route]bool) bool {
 	default:
 		return false
 	}
+}
+
+func collectSBXHTTPAllow(row map[string]any, host string, seen map[route]bool) bool {
+	// Accept only known rule fields and metadata. Unknown fields could change
+	// what the rule matches.
+	for key, value := range row {
+		switch key {
+		case "resource_type", "decision", "resources", "actions", "methods", "http_targets",
+			"id", "name", "policy_id", "policy_name", "scope", "applies_to", "profiles",
+			"origin", "layer", "reason", "editable", "sandbox_id", "provenance":
+		case "status":
+			if value != "active" {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	if row["resource_type"] != "http" || row["decision"] != "allow" {
+		return false
+	}
+	resources, ok := row["resources"].([]any)
+	if !ok || len(resources) != 1 || resources[0] != host {
+		return false
+	}
+	targets, ok := row["http_targets"].([]any)
+	if !ok || len(targets) != 1 {
+		return false
+	}
+	target, ok := targets[0].(map[string]any)
+	if !ok || len(target) != 2 || target["host"] != host {
+		return false
+	}
+
+	var allowed route
+	switch target["path"] {
+	case modelsRoute.path:
+		allowed = modelsRoute
+	case chatRoute.path:
+		allowed = chatRoute
+	default:
+		return false
+	}
+	wantMethods := strings.Split(allowed.method, ",")
+	methods, _ := row["methods"].([]any)
+	actions, _ := row["actions"].([]any)
+	if len(methods) != len(wantMethods) || len(actions) != len(wantMethods) {
+		return false
+	}
+	for _, method := range wantMethods {
+		if !slices.Contains(methods, any(method)) ||
+			!slices.Contains(actions, any("http:request:"+strings.ToLower(method))) {
+			return false
+		}
+	}
+	seen[allowed] = true
+	return true
 }
 
 func ruleStrings(value any) ([]string, bool) {

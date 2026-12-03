@@ -119,6 +119,83 @@ func TestPolicyRulesAndAllowList(t *testing.T) {
 	}
 }
 
+const sbxModelsAllow = `{
+  "id": "models-rule",
+  "policy_id": "local-policy",
+  "policy_name": "local-policy",
+  "scope": "sandbox:verify",
+  "applies_to": "sandbox:verify",
+  "sandbox_id": "verify",
+  "editable": true,
+  "status": "active",
+  "origin": "scoped",
+  "provenance": {"source": "local"},
+  "resource_type": "http",
+  "decision": "allow",
+  "resources": ["localhost:1234"],
+  "actions": ["http:request:get", "http:request:head"],
+  "methods": ["GET", "HEAD"],
+  "http_targets": [{"host": "localhost:1234", "path": "/v1/models"}]
+}`
+
+const sbxChatAllow = `{
+  "id": "chat-rule",
+  "scope": "sandbox:verify",
+  "editable": true,
+  "status": "active",
+  "provenance": {"source": "local"},
+  "resource_type": "http",
+  "decision": "allow",
+  "resources": ["localhost:1234"],
+  "actions": ["http:request:post"],
+  "methods": ["POST"],
+  "http_targets": [{"host": "localhost:1234", "path": "/v1/chat/completions"}]
+}`
+
+const sbxHTTPAllows = `{"rules":[` + sbxModelsAllow + "," + sbxChatAllow + `]}`
+
+func TestSBXWideHTTPAllowList(t *testing.T) {
+	if !matchesAllowList([]byte(sbxHTTPAllows), "1234", true) {
+		t.Fatal("rejected the two sbx HTTP allows")
+	}
+	if !matchesAllowList([]byte(strings.ReplaceAll(sbxHTTPAllows, "1234", "5678")), "5678", true) {
+		t.Fatal("rejected sbx HTTP allows at the configured port")
+	}
+	if matchesAllowList([]byte(`{"rules":[`+sbxModelsAllow+`]}`), "1234", true) {
+		t.Fatal("accepted the models allow without the chat allow")
+	}
+	extra := strings.Replace(sbxChatAllow, "/v1/chat/completions", "/v1/admin", 1)
+	if matchesAllowList([]byte(`{"rules":[`+sbxModelsAllow+","+sbxChatAllow+","+extra+`]}`), "1234", true) {
+		t.Fatal("accepted an extra sbx HTTP allow")
+	}
+	for _, tt := range []struct{ name, old, replacement string }{
+		{"wrong resource type", `"resource_type": "http"`, `"resource_type": "network"`},
+		{"wrong decision", `"decision": "allow"`, `"decision": "deny"`},
+		{"inactive rule", `"status": "active"`, `"status": "inactive"`},
+		{"different resource host", `["localhost:1234"]`, `["example.com:1234"]`},
+		{"extra resource", `["localhost:1234"]`, `["localhost:1234", "example.com:443"]`},
+		{"different target port", `"host": "localhost:1234"`, `"host": "localhost:5678"`},
+		{"whole-host target", `"path": "/v1/models"`, `"path": "/**"`},
+		{"missing target path", `, "path": "/v1/models"`, ""},
+		{"unknown target field", `"path": "/v1/models"`, `"path": "/v1/models", "pattern": "/**"`},
+		{"query-restricted target", `"path": "/v1/models"`, `"path": "/v1/models", "query": [{"name": "limit", "value_pattern": "1"}], "query_match": "subset"`},
+		{"extra target", `"path": "/v1/models"}`, `"path": "/v1/models"}, {"host": "localhost:1234", "path": "/**"}`},
+		{"null targets", `[{"host": "localhost:1234", "path": "/v1/models"}]`, "null"},
+		{"wildcard method", `["GET", "HEAD"]`, `["ANY"]`},
+		{"missing HEAD", `["GET", "HEAD"]`, `["GET"]`},
+		{"mismatched actions", `"http:request:head"`, `"http:request:post"`},
+		{"missing actions", `"actions": ["http:request:get", "http:request:head"],`, ""},
+		{"conflicting legacy path", `"methods":`, `"path": "/**", "methods":`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			raw := strings.Replace(sbxHTTPAllows, tt.old, tt.replacement, 1)
+			if matchesAllowList([]byte(raw), "1234", true) {
+				t.Fatalf("accepted invalid sbx HTTP allows: %s", raw)
+			}
+		})
+	}
+}
+
 func TestPolicyDecisionsMustBeExplicitAndConsistent(t *testing.T) {
 	for raw, want := range map[string]string{
 		`{"decision":"allow"}`: "allow",
