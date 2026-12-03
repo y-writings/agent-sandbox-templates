@@ -266,8 +266,8 @@ func (v *verification) checkCredentials() {
 	probe.ctx = ctx
 	raw, err := probe.sbxOutput("exec", v.name, "--", "node", credentialsInGuest)
 	var report struct {
-		Offline                             bool
-		SSH, GitHub, MCP, Git, Other, Files string
+		Offline                                      bool
+		SSH, GitHub, MCP, Gateway, Git, Other, Files string
 	}
 	if err != nil || json.Unmarshal(raw, &report) != nil {
 		v.check(false, "could not read the guest credential probe result")
@@ -279,8 +279,12 @@ func (v *verification) checkCredentials() {
 		}{
 			{"SSH agent socket", report.SSH, []string{"absent", "empty", "invalid"}, []string{"reachable"}},
 			{"GH_TOKEN", report.GitHub, []string{"absent-or-empty", "placeholder"}, []string{"unexpected"}},
-			{"MCP sentinel and gateway", report.MCP, []string{"absent", "empty", "placeholder", "reference-absent", "reference-empty"}, []string{"gateway-configured", "reference-set"}},
-			{"indexed Git configuration", report.Git, []string{"absent", "ignore-only"}, []string{"unexpected"}},
+			{"MCP sentinel", report.MCP, []string{"absent", "empty", "placeholder", "reference-absent", "reference-empty"}, []string{"reference-set"}},
+			{"host MCP route", report.Gateway, nil, []string{"guest-env-set-route-unverified", "guest-env-unset-or-empty-route-unverified"}},
+			{"indexed Git configuration", report.Git, []string{"absent", "ignore-only"}, []string{
+				"parameters-present", "indexed-malformed", "indexed-credential", "indexed-auth-header", "indexed-include", "indexed-unrecognized",
+				"include-unreadable", "include-credential", "include-auth-header", "include-include", "include-unrecognized", "include-ignore-mismatch",
+			}},
 			{"other guest credentials", report.Other, []string{"absent"}, []string{"unexpected"}},
 			{"credential and MCP files in the sandbox home", report.Files, []string{"absent"}, []string{"present"}},
 		} {

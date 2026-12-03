@@ -198,7 +198,7 @@ func (s *fakeSBX) guest(ctx context.Context, out, stderr io.Writer, guest string
 		return runCommand(ctx, nil, out, stderr, "git", append([]string{"-C", guest}, args[3:]...)...)
 	case "node":
 		if args[1] == credentialsInGuest {
-			fmt.Fprintln(out, `{"offline":true,"ssh":"absent","github":"placeholder","mcp":"reference-absent","git":"ignore-only","other":"absent","files":"absent"}`)
+			fmt.Fprintln(out, `{"offline":true,"ssh":"absent","github":"placeholder","mcp":"reference-absent","gateway":"guest-env-unset-or-empty-route-unverified","git":"ignore-only","other":"absent","files":"absent"}`)
 			return nil
 		}
 		method, target, body := args[2], args[3], args[4]
@@ -680,15 +680,16 @@ func TestVerifyStampAndSandboxCleanup(t *testing.T) {
 	fake.driftedBrowser = false
 	fake.simulateVM = true
 	fake.calls = nil
-	if err := a.execute([]string{"verify"}); err != nil {
-		t.Fatalf("verify: %v\n%s", err, out)
+	requireError(t, a.execute([]string{"verify"}), "verify failed")
+	if !strings.Contains(out.String(), "[FAIL] host MCP route (guest-env-unset-or-empty-route-unverified)") {
+		t.Fatal("missing route evidence must fail verification")
 	}
 	if !strings.Contains(out.String(), "[PASS] sandbox created and policy accepted") ||
 		!strings.Contains(out.String(), "== filesystem") || !strings.Contains(out.String(), "== network") {
 		t.Fatalf("verify stopped before sandbox checks: %s", out)
 	}
-	if missingFile(stamp) || len(fake.sandboxes) != 0 {
-		t.Fatalf("verify failed to record success or clean up the sandbox: %s", out)
+	if !missingFile(stamp) || len(fake.sandboxes) != 0 {
+		t.Fatalf("verify kept a stamp or failed to clean up the sandbox: %s", out)
 	}
 	work, err := filepath.Glob(filepath.Join(a.home, "verify.*"))
 	if err != nil || len(work) != 0 {

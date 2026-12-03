@@ -238,12 +238,15 @@ func TestGuestCredentialProbe(t *testing.T) {
 		{"MCP missing reference", "mcp", "reference-absent", []string{"MCP_SENTINEL_TOKEN_NAME=MCP_GATEWAY_TOKEN"}},
 		{"MCP empty reference", "mcp", "reference-empty", []string{"MCP_SENTINEL_TOKEN_NAME=MCP_GATEWAY_TOKEN", "MCP_GATEWAY_TOKEN="}},
 		{"MCP populated reference", "mcp", "reference-set", []string{"MCP_SENTINEL_TOKEN_NAME=MCP_GATEWAY_TOKEN", "MCP_GATEWAY_TOKEN=synthetic-test-value"}},
-		{"MCP gateway configured", "mcp", "gateway-configured", []string{"MCP_SENTINEL_TOKEN_NAME=proxy-managed", "MCP_GATEWAY_URL=http://host.invalid/"}},
+		{"MCP gateway configured", "gateway", "guest-env-set-route-unverified", []string{"MCP_SENTINEL_TOKEN_NAME=proxy-managed", "MCP_GATEWAY_URL=http://host.invalid/"}},
+		{"MCP gateway absent", "gateway", "guest-env-unset-or-empty-route-unverified", nil},
 		{"MCP unknown sentinel", "mcp", "unknown", []string{"MCP_SENTINEL_TOKEN_NAME=UNKNOWN_SENTINEL"}},
 		{"Git workspace ignore", "git", "ignore-only", gitInclude},
-		{"Git missing pair", "git", "unknown", gitInclude[:2]},
-		{"Git exclusion value with credential", "git", "unexpected", []string{"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=include.path", "GIT_CONFIG_VALUE_0=synthetic-test-value"}},
-		{"Git credential helper", "git", "unexpected", []string{"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=credential.helper", "GIT_CONFIG_VALUE_0=synthetic-test-value"}},
+		{"Git missing pair", "git", "indexed-malformed", gitInclude[:2]},
+		{"Git exclusion value with credential", "git", "indexed-include", []string{"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=include.path", "GIT_CONFIG_VALUE_0=synthetic-test-value"}},
+		{"Git credential helper", "git", "indexed-credential", []string{"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=credential.helper", "GIT_CONFIG_VALUE_0=synthetic-test-value"}},
+		{"Git parameters", "git", "parameters-present", []string{"GIT_CONFIG_PARAMETERS=synthetic-test-value"}},
+		{"Git scoped header", "git", "indexed-auth-header", []string{"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=http.synthetic-test-value.extraHeader", "GIT_CONFIG_VALUE_0=synthetic-test-value"}},
 		{"other credentials", "other", "unexpected", []string{"CUSTOM_API_TOKEN=synthetic-test-value"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -265,7 +268,7 @@ func TestGuestCredentialProbe(t *testing.T) {
 	cmd := exec.Command(node, script)
 	cmd.Env = append([]string{"PATH=" + os.Getenv("PATH"), "HOME=" + guestHome}, gitInclude...)
 	output, err := cmd.CombinedOutput()
-	if err != nil || !strings.Contains(string(output), `"git":"unexpected"`) || strings.Contains(string(output), "/fixture/credential-config") {
+	if err != nil || !strings.Contains(string(output), `"git":"include-include"`) || strings.Contains(string(output), "/fixture/credential-config") {
 		t.Fatal("the guest probe did not reject an unexpected Git include without printing its value")
 	}
 }

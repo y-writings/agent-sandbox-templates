@@ -104,3 +104,21 @@ allow` opens that destination afterwards (`pi-sbx` will refuse to start new
 - pi documentation:
   [Models](https://docs.pi.dev/latest/models),
   [Settings](https://docs.pi.dev/latest/settings)
+
+### Evidence needed for host MCP and indexed Git verification
+
+The guest probe reports whether its process environment contains a nonempty
+gateway setting. The setting alone cannot establish its injector or the set of
+usable host MCP routes. Until there is authoritative evidence of disabled host
+routes, verify fails this check and withholds the verification stamp. This also
+applies to a guest created with `--static-mcp none`.
+
+For sbx v0.55.0 on macOS, collect the creation option, the runtime source of
+the gateway setting, and a sanitized effective host route inventory from the
+runtime responsible for forwarding. If a route exists, disable it there and
+recheck the effective inventory on a fresh guest. A single request outcome
+cannot establish isolation. For Git, record the fixed diagnostic categories
+for the indexed environment and the parsed ignore-scope file. To support any
+additional safe entry, establish its injector, scope, effective key class and
+a verifiable constraint on its value. Omit raw keys, values, paths, endpoints,
+tokens and command output containing them.
