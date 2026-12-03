@@ -62,6 +62,10 @@ func TestDeniedProbeRequiresNewMatchingPolicyEvidence(t *testing.T) {
 	const denied = "status=403\nBlocked by network policy: domain api.github.com:443\n  detail: no matching allow rule — blocked by default deny policy\n"
 	const blocked = `{"blocked":[{"host":"api.github.com:443","count":1}],"allowed":[]}`
 	const dns = `{"blocked":[{"host":"api.github.com","reason":"DNS lookup blocked by proxy policy","count":1}],"allowed":[]}`
+	const empty = `{"blocked":[],"allowed":[]}`
+	const unfamiliar = "status=403\nforbidden"
+	const forwardEntry = `{"host":"api.github.com:443","proxy_type":"forward","reason":"no matching allow rule (default deny)","count":1}`
+	const forward = `{"blocked":[` + forwardEntry + `],"allowed":[]}`
 	for _, tt := range []struct {
 		name, response, before, after string
 		execErr, pass                 bool
@@ -77,6 +81,19 @@ func TestDeniedProbeRequiresNewMatchingPolicyEvidence(t *testing.T) {
 		{"stale entry", denied, blocked, blocked, false, false},
 		{"missing log", denied, `{}`, blocked, false, false},
 		{"upstream forbidden", "status=403\npermission denied by server policy", `{"blocked":[]}`, blocked, false, false},
+		{"single forward default denial", unfamiliar, empty, forward, false, true},
+		{"upstream forbidden with no refusal", unfamiliar, empty, empty, false, false},
+		{"authority without a proxy kind or reason", unfamiliar, empty, blocked, false, false},
+		{"forward log without allowed snapshot", unfamiliar, `{"blocked":[]}`, forward, false, false},
+		{"unrelated forward denial", unfamiliar, empty, strings.Replace(forward, "api.github.com:443", "github.com:443", 1), false, false},
+		{"different forward port", unfamiliar, empty, strings.Replace(forward, ":443", ":444", 1), false, false},
+		{"different proxy kind", unfamiliar, empty, strings.Replace(forward, "forward", "reverse", 1), false, false},
+		{"different policy reason", unfamiliar, empty, strings.Replace(forward, "no matching allow rule (default deny)", "unavailable", 1), false, false},
+		{"stale forward denial", unfamiliar, forward, forward, false, false},
+		{"multiple forward requests", unfamiliar, empty, strings.Replace(forward, `"count":1`, `"count":2`, 1), false, false},
+		{"multiple forward events", unfamiliar, empty, `{"blocked":[` + forwardEntry + `,` + forwardEntry + `],"allowed":[]}`, false, false},
+		{"conflicting allow at a different path", unfamiliar, empty, `{"blocked":[` + forwardEntry + `],"allowed":[{"host":"api.github.com:443/other","count":1}]}`, false, false},
+		{"previous allow", unfamiliar, `{"blocked":[],"allowed":[{"host":"api.github.com:443","count":1}]}`, forward, false, false},
 		{"bad gateway", "status=502\nupstream error", `{"blocked":[]}`, blocked, false, false},
 		{"service unavailable", "status=503\nblocked by policy", `{"blocked":[]}`, blocked, false, false},
 		{"timeout", "error=timeout", `{"blocked":[]}`, blocked, false, false},
@@ -269,6 +286,7 @@ func TestGuestCredentialProbe(t *testing.T) {
 		{"MCP empty reference", "mcp", "reference-empty", []string{"MCP_SENTINEL_TOKEN_NAME=MCP_GATEWAY_TOKEN", "MCP_GATEWAY_TOKEN="}},
 		{"MCP populated reference", "mcp", "reference-set", []string{"MCP_SENTINEL_TOKEN_NAME=MCP_GATEWAY_TOKEN", "MCP_GATEWAY_TOKEN=synthetic-test-value"}},
 		{"MCP gateway configured", "mcp", "guest-env-set-route-unverified", []string{"MCP_SENTINEL_TOKEN_NAME=proxy-managed", "MCP_GATEWAY_URL=http://host.invalid/"}},
+		{"MCP gateway with token", "mcp", "reference-set", []string{"MCP_SENTINEL_TOKEN_NAME=proxy-managed", "MCP_GATEWAY_URL=http://host.invalid/", "MCP_GATEWAY_TOKEN=synthetic-test-value"}},
 		{"MCP gateway absent", "mcp", "absent", nil},
 		{"MCP unknown sentinel", "mcp", "unknown", []string{"MCP_SENTINEL_TOKEN_NAME=UNKNOWN_SENTINEL"}},
 		{"Git workspace ignore", "git", "ignore-only", gitInclude},
@@ -300,5 +318,56 @@ func TestGuestCredentialProbe(t *testing.T) {
 	output, err := cmd.CombinedOutput()
 	if err != nil || !strings.Contains(string(output), `"git":"include-include"`) || strings.Contains(string(output), "/fixture/credential-config") {
 		t.Fatal("the guest probe did not reject an unexpected Git include without printing its value")
+	}
+}
+
+func TestGuestGitIgnoreIncludes(t *testing.T) {
+	node, script := copyGuestScript(t, filepath.Base(credentialsInGuest))
+	home := t.TempDir()
+	scope := filepath.Join(home, ".gitconfig_ignore_scope")
+	workdir := filepath.Join(home, ".gitconfig_workdir")
+	include := "[include]\n\tpath = " + workdir + "\n"
+	ignore := "[core]\n\texcludesFile = " + filepath.Join(home, ".gitignore_workdir") + "\n"
+	for _, tc := range []struct{ name, root, nested, want string }{
+		{"known bounded include", include, ignore, "ignore-only"},
+		{"missing include", include, "", "nested-include-unreadable"},
+		{"conditional include", "[includeIf \"gitdir:/fixture/\"]\n\tpath = " + workdir + "\n", ignore, "include-conditional"},
+		{"nested credential", include, ignore + "[credential]\n\thelper = private-fixture\n", "nested-include-credential"},
+		{"nested auth header", include, ignore + "[http]\n\textraHeader = private-fixture\n", "nested-include-auth-header"},
+		{"nested include", include, include, "nested-include-include"},
+		{"wrong ignore target", include, "[core]\n\texcludesFile = /private-fixture\n", "nested-include-ignore-mismatch"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_ = os.Remove(workdir)
+			putFile(t, scope, tc.root)
+			if tc.nested != "" {
+				putFile(t, workdir, tc.nested)
+			}
+			cmd := exec.Command(node, script)
+			cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=include.path", "GIT_CONFIG_VALUE_0=" + scope}
+			output, err := cmd.CombinedOutput()
+			var report struct{ Git string }
+			if err != nil || json.Unmarshal(output, &report) != nil || report.Git != tc.want ||
+				strings.Contains(string(output), "private-fixture") || strings.Contains(string(output), home) {
+				t.Fatalf("guest Git classification = %q, want %q (%v)", report.Git, tc.want, err)
+			}
+		})
+	}
+}
+
+func TestMCPInventoryStatus(t *testing.T) {
+	for _, tc := range []struct{ name, output, want string }{
+		{"empty static", "MCP mode: static\nMCP servers: none", "gateway-static-empty-tools-unverified"},
+		{"dynamic", "MCP mode: dynamic\nMCP servers: none", "gateway-dynamic"},
+		{"attached", "MCP mode: static\nMCP servers: private-fixture", "gateway-servers-present"},
+		{"missing fields", "MCP gateway: http://private-fixture.invalid", "guest-env-set-route-unverified"},
+		{"unavailable servers", "MCP mode: static\nMCP servers: -", "guest-env-set-route-unverified"},
+		{"ambiguous servers", "MCP mode: static\nMCP servers: none\nMCP servers: private-fixture", "guest-env-set-route-unverified"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := mcpInventoryStatus(tc.output); got != tc.want {
+				t.Errorf("mcpInventoryStatus = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
