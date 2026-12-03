@@ -31,18 +31,17 @@ pi-sbx setup
 
 `setup` hardens global `sbx` host settings, initializes the `deny-all` network
 preset, and creates `~/.config/pi-sbx/config.env`. Edit `config.env` to set
-your target repo and model limits:
+your model limits:
 
 ```ini
-repo=/absolute/path/to/your/repo
 context_window=32768
 max_tokens=8192
 ```
 
 - `model_id` is auto-filled if LM Studio serves a single model; otherwise set it
   from `curl -s http://127.0.0.1:1234/v1/models`.
-- Keep secrets, datasets, and outputs in a sibling directory outside `repo`
-  (not mounted into the VM).
+- Keep secrets, datasets, and outputs in a sibling directory outside the Git
+  checkout. You can delete `repo=` from an existing `config.env`.
 
 ### 3. Build and verify
 
@@ -51,10 +50,13 @@ pi-sbx build
 pi-sbx verify
 ```
 
-`run` refuses to start until `verify` passes for the current `sbx` version,
-image digest, port, and policy.
+`verify` uses a temporary Git repository. `run` requires verification for the
+current `sbx` version, image digest, port, and policy.
 
 ### 4. Run, collect, and clean up
+
+Start `pi-sbx run` from the Git checkout you want to clone or from one of its
+subdirectories. `pi-sbx attach NAME` can run from any directory.
 
 ```bash
 pi-sbx run --name task-a      # create a fresh clone-mode sandbox and start pi

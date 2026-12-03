@@ -25,7 +25,6 @@ ports, or run modes. See [`config.env.example`](../config.env.example).
 <!-- prettier-ignore -->
 | Key | Required | Default | Description |
 | --- | --- | --- | --- |
-| `repo` | Yes | — | Absolute path to the git checkout to clone into the sandbox. |
 | `lmstudio_port` | No | `1234` | Host LM Studio port. Only this `localhost` port is allowed. |
 | `model_id` | Yes | Auto | Auto-filled by `setup` if `/v1/models` returns one model; otherwise set an ID from `curl -s http://127.0.0.1:1234/v1/models`. |
 | `context_window` | Yes | — | Context window loaded in LM Studio (no default). |
@@ -33,9 +32,10 @@ ports, or run modes. See [`config.env.example`](../config.env.example).
 | `cpus` | No | `4` | VM vCPUs (`1`–`32`; `0` is rejected). |
 | `memory` | No | `8g` | VM memory (`512m`–`32g`). |
 
-Keep secrets, datasets, inputs, outputs, and model files in a sibling directory
-outside `repo` (for example, `~/work/app` as `repo` and `~/work/app-data` for
-everything else). Sibling directories are not mounted.
+`pi-sbx` ignores the legacy `repo=` key. You can delete it from an existing
+`config.env`. Keep secrets, datasets, inputs, outputs, and model files in a
+sibling directory outside the Git checkout, such as `~/work/app-data` for a
+checkout at `~/work/app`.
 
 ## Commands
 
@@ -57,17 +57,21 @@ Until `pi-sbx setup` succeeds, every other command exits and asks you to run
   stops running sandboxes.
 - `pi-sbx build` — Renders the kit into `~/.config/pi-sbx/kit` and runs
   `sbx kit validate --offline`. Does not start a VM.
-- `pi-sbx verify [--keep]` — Probes a throwaway clone-mode sandbox and writes
-  `verified.stamp` when every check passes. `--keep` preserves verification
-  files and any sandbox left after an early failure.
+- `pi-sbx verify [--keep]` — Creates a temporary Git repository and probes a
+  sandbox cloned from it. Writes `verified.stamp` when every check passes.
+  `--keep` preserves verification files and any sandbox left after an early
+  failure.
 
 ### Sandbox lifecycle
 
-- `pi-sbx` / `pi-sbx run --name NAME` — Creates a fresh clone-mode sandbox and
-  starts `pi`. Refuses a name that already exists.
+- `pi-sbx` / `pi-sbx run --name NAME` — Uses `git rev-parse --show-toplevel`
+  from the current directory to find the checkout root. Runs the repository
+  guard, then clones the root into a fresh sandbox and starts `pi`. Outside a
+  Git checkout, exits before creating a sandbox. Refuses a name that already
+  exists.
 - `pi-sbx attach NAME` — Reuses an existing clone-mode sandbox created by
-  `pi-sbx` after re-checking policy. Refuses sandboxes created for a different
-  `lmstudio_port`.
+  `pi-sbx` after re-checking the saved checkout and policy. Run it from any
+  directory. Refuses sandboxes created for a different `lmstudio_port`.
 - `pi-sbx collect NAME` — Runs `git fetch` from `sandbox-<name>` only (never
   merges, checks out, cherry-picks, or pushes), then prints commits, diff stat,
   and paths that can execute on the host (such as `package.json`, `.github/`,

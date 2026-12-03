@@ -30,24 +30,29 @@ func (a *app) run(args []string) (string, error) {
 	if !validName.MatchString(name) {
 		return "", fmt.Errorf("sandbox name is not accepted: %s", name)
 	}
-	cfg, digest, err := a.prepareRun()
+	raw, err := a.output("git", "rev-parse", "--show-toplevel")
+	if err != nil {
+		return "", fmt.Errorf("run pi-sbx from inside a Git repository: %w", err)
+	}
+	repo := strings.TrimSuffix(string(raw), "\n")
+	if !filepath.IsAbs(repo) || strings.ContainsAny(repo, "\r\n\x00") {
+		return "", fmt.Errorf("unsupported Git repository path: %q", repo)
+	}
+	cfg, digest, err := a.prepareRun(repo)
 	if err != nil {
 		return "", err
 	}
-	return name, a.createSandbox(name, cfg.repo, cfg, digest)
+	return name, a.createSandbox(name, repo, cfg, digest)
 }
 
 func (a *app) attach(name string) error {
-	cfg, _, err := a.prepareRun()
-	if err != nil {
-		return err
-	}
 	record, err := a.sandboxRecord(name)
 	if err != nil {
 		return err
 	}
-	if record["repo"] != cfg.repo {
-		return fmt.Errorf("sandbox %s was created for %s. Configure that checkout to attach", name, record["repo"])
+	cfg, _, err := a.prepareRun(record["repo"])
+	if err != nil {
+		return err
 	}
 	if record["port"] != cfg.port {
 		return fmt.Errorf("sandbox %s was created for LM Studio port %q and config is now %s. Create a fresh sandbox with: pi-sbx run", name, record["port"], cfg.port)
@@ -73,7 +78,7 @@ func (a *app) attach(name string) error {
 	return a.checkSandboxPolicy(name, cfg.port)
 }
 
-func (a *app) prepareRun() (config, string, error) {
+func (a *app) prepareRun(repo string) (config, string, error) {
 	cfg, digest, err := a.loadKitConfig()
 	if err != nil {
 		return config{}, "", err
@@ -97,7 +102,7 @@ func (a *app) prepareRun() (config, string, error) {
 	if err := a.checkAllowList("", cfg.port); err != nil {
 		return config{}, "", err
 	}
-	if err := a.guardRepo(cfg.repo); err != nil {
+	if err := a.guardRepo(repo); err != nil {
 		return config{}, "", err
 	}
 	return cfg, digest, nil
