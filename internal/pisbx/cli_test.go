@@ -225,8 +225,13 @@ func (s *fakeSBX) guest(ctx context.Context, out, stderr io.Writer, guest string
 			if port == "" {
 				port = "443"
 			}
-			s.blocked = append(s.blocked, policyLogEntry{Host: net.JoinHostPort(u.Hostname(), port) + u.Path, Count: 1})
-			fmt.Fprintln(out, "status=403\nDenied by HTTP policy")
+			s.blocked = append(s.blocked, policyLogEntry{Host: net.JoinHostPort(u.Hostname(), port) + u.RequestURI(), Count: 1})
+			if u.Query().Has("pi_sbx_probe") {
+				// Synthetic audit response for the outbound verify entry-point checks.
+				fmt.Fprintln(out, "status=403\nsynthetic refusal")
+			} else {
+				fmt.Fprintln(out, "status=403\nDenied by HTTP policy")
+			}
 		}
 	case "sh":
 		if strings.Contains(args[2], "git checkout") {

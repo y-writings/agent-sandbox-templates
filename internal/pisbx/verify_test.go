@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -89,7 +90,7 @@ func TestDeniedProbeRequiresNewMatchingPolicyEvidence(t *testing.T) {
 					fmt.Fprintln(stdout, log)
 					return nil
 				}
-				if args[1] != "exec" || !slices.Contains(args, "https://api.github.com/user") {
+				if args[1] != "exec" || !slices.ContainsFunc(args, func(arg string) bool { return strings.HasPrefix(arg, "https://api.github.com/user?pi_sbx_probe=") }) {
 					return fmt.Errorf("unexpected command: %v", args)
 				}
 				log = tt.after
@@ -103,6 +104,35 @@ func TestDeniedProbeRequiresNewMatchingPolicyEvidence(t *testing.T) {
 			v.checkDenied("GitHub API", "GET", "https://api.github.com/user", "")
 			if (v.passed == 1) != tt.pass || !tt.pass && !strings.Contains(out.String(), "policy denial could not be confirmed") {
 				t.Fatalf("unexpected probe verdict: %s", out)
+			}
+		})
+	}
+}
+
+// Synthetic snapshots exercise correlation independently of the real v0.55.0
+// log format. An authority-only record cannot identify an unfamiliar 403.
+func TestMarkedRefusal(t *testing.T) {
+	target, err := url.Parse("http://host.docker.internal:22/?pi_sbx_probe=test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	exact := policyLogEntry{Host: "localhost:22/?pi_sbx_probe=test", Count: 1}
+	for _, tc := range []struct {
+		name          string
+		before, after policySnapshot
+		want          bool
+	}{
+		{"one new exact refusal", policySnapshot{}, policySnapshot{Blocked: []policyLogEntry{exact}}, true},
+		{"stale", policySnapshot{Blocked: []policyLogEntry{exact}}, policySnapshot{Blocked: []policyLogEntry{exact}}, false},
+		{"conflicting allowed", policySnapshot{}, policySnapshot{Blocked: []policyLogEntry{exact}, Allowed: []policyLogEntry{exact}}, false},
+		{"duplicate refusal", policySnapshot{}, policySnapshot{Blocked: []policyLogEntry{exact, exact}}, false},
+		{"multiple requests", policySnapshot{}, policySnapshot{Blocked: []policyLogEntry{{Host: exact.Host, Count: 2}}}, false},
+		{"other port", policySnapshot{}, policySnapshot{Blocked: []policyLogEntry{{Host: "localhost:23/?pi_sbx_probe=test", Count: 1}}}, false},
+		{"other probe", policySnapshot{}, policySnapshot{Blocked: []policyLogEntry{{Host: "localhost:22/?pi_sbx_probe=other", Count: 1}}}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := markedRefusal(tc.before, tc.after, target); got != tc.want {
+				t.Errorf("markedRefusal = %v, want %v", got, tc.want)
 			}
 		})
 	}

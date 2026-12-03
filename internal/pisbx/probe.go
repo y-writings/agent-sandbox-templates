@@ -2,6 +2,7 @@ package pisbx
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -55,18 +56,55 @@ type policyLogEntry struct {
 	Count  int64  `json:"count"`
 }
 
-func (v *verification) blockedLog() ([]policyLogEntry, bool) {
+type policySnapshot struct {
+	Blocked    []policyLogEntry
+	Allowed    []policyLogEntry
+	hasAllowed bool
+}
+
+func (v *verification) blockedLog() (policySnapshot, bool) {
 	ctx, cancel := context.WithTimeout(v.a.ctx, 5*time.Second)
 	defer cancel()
 	audit := *v.a
 	audit.ctx = ctx
 	raw, err := audit.sbxOutput("policy", "log", v.name, "--json", "--limit", "0")
-	var doc struct{ Blocked json.RawMessage }
-	var entries []policyLogEntry
-	if err != nil || json.Unmarshal(raw, &doc) != nil || json.Unmarshal(doc.Blocked, &entries) != nil {
-		return nil, false
+	var doc struct{ Blocked, Allowed json.RawMessage }
+	var snapshot policySnapshot
+	if err != nil || json.Unmarshal(raw, &doc) != nil || json.Unmarshal(doc.Blocked, &snapshot.Blocked) != nil {
+		return snapshot, false
 	}
-	return entries, true
+	if doc.Allowed != nil && json.Unmarshal(doc.Allowed, &snapshot.Allowed) != nil {
+		return snapshot, false
+	}
+	snapshot.hasAllowed = doc.Allowed != nil
+	return snapshot, true
+}
+
+// A new aggregate for just the authority could belong to another request.
+// Require the one-use request URI in the sandbox's blocked log.
+func markedRefusal(before, after policySnapshot, target *url.URL) bool {
+	port := target.Port()
+	if port == "" {
+		port = "443"
+	}
+	matches := func(entry policyLogEntry) bool {
+		suffix := target.RequestURI()
+		return entry.Host == net.JoinHostPort(target.Hostname(), port)+suffix ||
+			target.Hostname() == "host.docker.internal" && entry.Host == net.JoinHostPort("localhost", port)+suffix
+	}
+	if slices.ContainsFunc(before.Blocked, matches) || slices.ContainsFunc(after.Allowed, matches) {
+		return false
+	}
+	found := false
+	for _, entry := range after.Blocked {
+		if matches(entry) {
+			if found || entry.Count != 1 {
+				return false
+			}
+			found = true
+		}
+	}
+	return found
 }
 
 func blockedCount(entries []policyLogEntry, target *url.URL, dns bool) int64 {
@@ -91,7 +129,7 @@ func blockedCount(entries []policyLogEntry, target *url.URL, dns bool) int64 {
 			!(host == "host.docker.internal" && authority == net.JoinHostPort("localhost", port)) {
 			continue
 		}
-		if path == "" || "/"+path == target.Path {
+		if path == "" || "/"+path == target.Path || "/"+path == target.RequestURI() {
 			count += entry.Count
 		}
 	}
@@ -123,6 +161,9 @@ func deniedProbeResult(raw string, execErr error) (evidence, failure string) {
 		strings.HasPrefix(first, "blocked by local rule for ")) {
 		return "http", "guest received a policy refusal response"
 	}
+	if status == 403 {
+		return "unfamiliar", "guest received unfamiliar HTTP 403"
+	}
 	if status >= 100 && status <= 599 {
 		return "", fmt.Sprintf("guest received HTTP %d", status)
 	}
@@ -135,6 +176,13 @@ func (v *verification) checkDenied(label, method, address, payload string) {
 		v.check(false, label+" policy denial could not be confirmed (invalid probe URL)")
 		return
 	}
+	marked := method == "TCP" || target.Scheme == "https"
+	if marked {
+		query := target.Query()
+		query.Set("pi_sbx_probe", rand.Text())
+		target.RawQuery = query.Encode()
+		address = target.String()
+	}
 	before, beforeOK := v.blockedLog()
 	raw, probeErr := v.probe(method, address, payload, 15*time.Second)
 	evidence, reason := deniedProbeResult(raw, probeErr)
@@ -143,7 +191,25 @@ func (v *verification) checkDenied(label, method, address, payload string) {
 		return
 	}
 	after, afterOK := v.blockedLog()
-	if beforeOK && afterOK && blockedCount(after, target, evidence == "dns") > blockedCount(before, target, evidence == "dns") {
+	if !beforeOK || !afterOK {
+		v.check(false, fmt.Sprintf("%s policy denial could not be confirmed (%s, policy log unavailable)", label, reason))
+		return
+	}
+	confirmed := false
+	if evidence == "unfamiliar" {
+		if !before.hasAllowed || !after.hasAllowed {
+			v.check(false, fmt.Sprintf("%s policy denial could not be confirmed (%s, incomplete policy log)", label, reason))
+			return
+		}
+		confirmed = marked && markedRefusal(before, after, target)
+		if !confirmed {
+			v.check(false, fmt.Sprintf("%s policy denial could not be confirmed (%s, no unique new refusal for this request URI)", label, reason))
+			return
+		}
+	} else {
+		confirmed = blockedCount(after.Blocked, target, evidence == "dns") > blockedCount(before.Blocked, target, evidence == "dns")
+	}
+	if confirmed {
 		v.check(true, label+" is blocked (confirmed by sbx policy log)")
 		return
 	}
