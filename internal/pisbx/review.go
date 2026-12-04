@@ -102,7 +102,7 @@ func (a *app) sync(name, from string) error {
 		return fmt.Errorf("could not fetch host commit %s from the sandbox source mount: %w", tip, err)
 	}
 	err = a.sbx(append(guestGit, "-c", "submodule.recurse=false", "merge", "--ff", "--no-edit",
-		"--no-autostash", "--no-overwrite-ignore", tip)...)
+		"--no-squash", "--commit", "--no-autostash", "--no-overwrite-ignore", tip)...)
 	if err != nil {
 		if _, mergeErr := a.sbxOutput(append(guestGit, "rev-parse", "--verify", "-q", "MERGE_HEAD")...); mergeErr == nil {
 			return fmt.Errorf("merge left in sandbox %s. Resolve and commit it with: pi-sbx attach %s: %w", name, name, err)

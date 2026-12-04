@@ -107,6 +107,7 @@ func TestSyncMergeAndDivergedImport(t *testing.T) {
 	}
 	testGit(t, guest, "add", "dirty.txt")
 	testGit(t, guest, "commit", "-qm", "finish guest work")
+	testGit(t, guest, "config", "branch.work/task.mergeOptions", "--squash --no-commit")
 	sandboxTip = testGit(t, guest, "rev-parse", "HEAD")
 	runReviewCommand(t, a, "sync", "task", "--from", "pr/task")
 	if !missingFile(filepath.Join(guest, "uncommitted.txt")) {

@@ -98,7 +98,7 @@ func (a *app) collect(name string, options collectOptions) error {
 	if err != nil {
 		return err
 	}
-	remotes, err := a.gitOutput(repo, "branch", "-r", "--list", remote+"/*")
+	remotes, err := a.gitOutput(repo, "branch", "-r", "--format=%(refname:short) %(objectname)", "--list", remote+"/*")
 	if err != nil {
 		return err
 	}
