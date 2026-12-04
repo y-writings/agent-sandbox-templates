@@ -355,18 +355,183 @@ func TestGuestGitIgnoreIncludes(t *testing.T) {
 	}
 }
 
-func TestMCPInventoryStatus(t *testing.T) {
-	for _, tc := range []struct{ name, output, want string }{
-		{"empty static", "MCP mode: static\nMCP servers: none", "gateway-static-empty-tools-unverified"},
-		{"dynamic", "MCP mode: dynamic\nMCP servers: none", "gateway-dynamic"},
-		{"attached", "MCP mode: static\nMCP servers: private-fixture", "gateway-servers-present"},
-		{"missing fields", "MCP gateway: http://private-fixture.invalid", "guest-env-set-route-unverified"},
-		{"unavailable servers", "MCP mode: static\nMCP servers: -", "guest-env-set-route-unverified"},
-		{"ambiguous servers", "MCP mode: static\nMCP servers: none\nMCP servers: private-fixture", "guest-env-set-route-unverified"},
+func TestGuestCloneScopedGitIgnore(t *testing.T) {
+	node, script := copyGuestScript(t, filepath.Base(credentialsInGuest))
+	home := t.TempDir()
+	repo, otherRepo := t.TempDir(), t.TempDir()
+	scope := filepath.Join(home, ".gitconfig_ignore_scope")
+	target := filepath.Join(home, ".gitconfig_global")
+	ignore := filepath.Join(home, ".gitignore_global")
+	ignoreOnly := fmt.Sprintf("[core]\n\texcludesFile = %q\n", ignore)
+	conditional := func(condition, file string) string {
+		return fmt.Sprintf("[includeIf %q]\n\tpath = %q\n", condition, file)
+	}
+	env := []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "GIT_CONFIG_NOSYSTEM=1",
+		"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=include.path", "GIT_CONFIG_VALUE_0=" + scope}
+	for _, dir := range []string{repo, otherRepo} {
+		cmd := exec.Command("git", "init", "-q", dir)
+		cmd.Env = env[:3]
+		if raw, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git init: %v (%s)", err, raw)
+		}
+	}
+	gitDir, err := filepath.EvalSymlinks(filepath.Join(repo, ".git"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	repoAlias := filepath.Join(home, "clone_alias")
+	if err := os.Symlink(repo, repoAlias); err != nil {
+		t.Fatal(err)
+	}
+	exact := conditional("gitdir:"+gitDir, target)
+	putFile(t, ignore, "ignored.txt\n")
+	for _, tc := range []struct{ name, root, nested, want string }{
+		{"exact clone", exact, ignoreOnly, "ignore-only"},
+		{"other clone", conditional("gitdir:"+filepath.Join(otherRepo, ".git"), target), ignoreOnly, "include-conditional"},
+		{"alias condition", conditional("gitdir:"+filepath.Join(repoAlias, ".git"), target), ignoreOnly, "include-conditional"},
+		{"wildcard", conditional("gitdir:"+repo+"/*", target), ignoreOnly, "include-conditional"},
+		{"trailing slash", conditional("gitdir:"+gitDir+"/", target), ignoreOnly, "include-conditional"},
+		{"case insensitive", conditional("gitdir/i:"+gitDir, target), ignoreOnly, "include-conditional"},
+		{"unexpected target", conditional("gitdir:"+gitDir, filepath.Join(home, ".gitconfig")), ignoreOnly, "include-conditional"},
+		{"second include", exact + exact, ignoreOnly, "include-conditional"},
+		{"missing target", exact, "", "nested-include-unreadable"},
+		{"nested include", exact, exact, "nested-include-include"},
+		{"nested credential", exact, ignoreOnly + "[credential]\n\thelper = private-fixture\n", "nested-include-credential"},
+		{"nested auth header", exact, ignoreOnly + "[http]\n\textraHeader = private-fixture\n", "nested-include-auth-header"},
+		{"wrong ignore", exact, "[core]\n\texcludesFile = /private-fixture\n", "nested-include-ignore-mismatch"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := mcpInventoryStatus(tc.output); got != tc.want {
+			_ = os.Remove(target)
+			putFile(t, scope, tc.root)
+			if tc.nested != "" {
+				putFile(t, target, tc.nested)
+			}
+			cmd := exec.Command(node, script, repoAlias)
+			cmd.Env = env
+			output, err := cmd.CombinedOutput()
+			var report struct{ Git string }
+			if err != nil || json.Unmarshal(output, &report) != nil || report.Git != tc.want ||
+				strings.Contains(string(output), "private-fixture") || strings.Contains(string(output), home) || strings.Contains(string(output), repo) {
+				t.Fatalf("guest Git classification = %q, want %q (%v)", report.Git, tc.want, err)
+			}
+			if tc.want == "ignore-only" {
+				for _, check := range []struct{ dir, file, want string }{
+					{repo, "ignored.txt", "ignored.txt\n"},
+					{repo, "control.txt", ""},
+					{otherRepo, "ignored.txt", ""},
+				} {
+					cmd := exec.Command("git", "-C", check.dir, "check-ignore", "--", check.file)
+					cmd.Env = env
+					got, err := cmd.Output()
+					var exit *exec.ExitError
+					if string(got) != check.want || check.want != "" && err != nil ||
+						check.want == "" && (!errors.As(err, &exit) || exit.ExitCode() != 1) {
+						t.Fatalf("unexpected effective ignore for %s: %q (%v)", check.file, got, err)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestMCPInventoryStatus(t *testing.T) {
+	for _, tc := range []struct {
+		name, output, want string
+		configured         bool
+	}{
+		{"disabled", `{"mcp_gateway":false}`, "gateway-disabled", false},
+		{"disabled but configured", `{"mcp_gateway":false}`, "gateway-environment-mismatch", true},
+		{"enabled but unconfigured", `{"mcp_gateway":true,"mcp_mode":"static","mcp_servers":[]}`, "gateway-environment-mismatch", false},
+		{"empty static", `{"mcp_gateway":true,"mcp_mode":"static","mcp_servers":[]}`, "gateway-static-empty-tools-unverified", true},
+		{"dynamic", `{"mcp_gateway":true,"mcp_mode":"dynamic","mcp_servers":[]}`, "gateway-dynamic", true},
+		{"attached", `{"mcp_gateway":true,"mcp_mode":"static","mcp_servers":["private-fixture"]}`, "gateway-servers-present", true},
+		{"missing gateway field", `{"mcp_mode":"static","mcp_servers":[]}`, "guest-env-set-route-unverified", true},
+		{"missing mode", `{"mcp_gateway":true,"mcp_servers":[]}`, "guest-env-set-route-unverified", true},
+		{"missing servers", `{"mcp_gateway":true,"mcp_mode":"static"}`, "guest-env-set-route-unverified", true},
+		{"unavailable servers", `{"mcp_gateway":true,"mcp_mode":"static","mcp_servers":null}`, "guest-env-set-route-unverified", true},
+		{"ambiguous servers", `{"mcp_gateway":true,"mcp_mode":"static","MCP_SERVERS":["private-fixture"],"mcp_servers":[]}`, "guest-env-set-route-unverified", true},
+		{"invalid document", `{"mcp_gateway":false}{}`, "guest-env-set-route-unverified", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := mcpInventoryStatus([]byte(tc.output), tc.configured); got != tc.want {
 				t.Errorf("mcpInventoryStatus = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestGuestMCPToolInventory(t *testing.T) {
+	node, script := copyGuestScript(t, filepath.Base(credentialsInGuest))
+	const unverified = "gateway-static-empty-tools-unverified"
+	for _, tc := range []struct {
+		name, list, want string
+		sse, resources   bool
+	}{
+		{name: "empty JSON", list: `{"tools":[]}`, want: "gateway-static-no-exposed-capabilities"},
+		{name: "empty SSE", list: `{"tools":[]}`, want: "gateway-static-no-exposed-capabilities", sse: true},
+		{name: "built-in tool", list: `{"tools":[{"name":"private-fixture"}]}`, want: "gateway-tools-present"},
+		{name: "resource capability", want: "gateway-capabilities-present", resources: true},
+		{name: "partial list", list: `{"tools":[],"nextCursor":"private-fixture"}`, want: unverified},
+		{name: "missing list", list: `{}`, want: unverified},
+		{name: "non-list", list: `{"tools":null}`, want: unverified},
+		{name: "ambiguous list", list: `{"tools":[{"name":"private-fixture"}],"to\u006fls":[]}`, want: unverified},
+		{name: "denied request", want: unverified},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var req struct {
+					Method string
+					ID     int
+				}
+				if r.Method != http.MethodPost || r.Header.Get("Authorization") != "Bearer proxy-managed" ||
+					json.NewDecoder(r.Body).Decode(&req) != nil {
+					t.Error("unexpected MCP request")
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				result := tc.list
+				if req.Method == "initialize" {
+					w.Header().Set("Mcp-Session-Id", "private-fixture")
+					capabilities := `{"tools":{}}`
+					if tc.resources {
+						capabilities = `{"tools":{},"resources":{}}`
+					}
+					result = fmt.Sprintf(`{"protocolVersion":"2025-06-18","capabilities":%s,"serverInfo":{"name":"test","version":"1"}}`, capabilities)
+				} else {
+					if r.Header.Get("Mcp-Session-Id") != "private-fixture" ||
+						r.Header.Get("Mcp-Protocol-Version") != "2025-06-18" || tc.resources {
+						t.Error("unexpected post-initialize request")
+					}
+					switch req.Method {
+					case "notifications/initialized":
+						w.WriteHeader(http.StatusAccepted)
+						return
+					case "tools/list":
+						if tc.list == "" {
+							w.WriteHeader(http.StatusForbidden)
+							return
+						}
+					default:
+						t.Errorf("unexpected MCP method %q", req.Method)
+						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
+				}
+				reply := fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"result":%s}`, req.ID, result)
+				if tc.sse {
+					w.Header().Set("Content-Type", "text/event-stream")
+					fmt.Fprintf(w, ": keepalive\r\n\r\nevent: message\r\ndata: %s\r\n\r\n", reply)
+				} else {
+					w.Header().Set("Content-Type", "application/json")
+					fmt.Fprintln(w, reply)
+				}
+			}))
+			t.Cleanup(server.Close)
+			cmd := exec.Command(node, script, "--mcp-tools")
+			cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "MCP_GATEWAY_URL=" + server.URL, "MCP_SENTINEL_TOKEN_NAME=proxy-managed"}
+			output, err := cmd.CombinedOutput()
+			if err != nil || strings.TrimSpace(string(output)) != tc.want {
+				t.Fatalf("guest MCP classification did not match %q (%v)", tc.want, err)
 			}
 		})
 	}
