@@ -53,15 +53,15 @@ function readGitConfig(file, env) {
   return config.stdout.endsWith("\0") ? config.stdout.slice(0, -1).split("\0") : null;
 }
 
-function cloneGitDirs(repo) {
-  if (!repo || !path.isAbsolute(repo)) return [];
+function cloneGitDir(repo) {
+  if (!repo || !path.isAbsolute(repo)) return null;
   const gitDir = path.join(repo, ".git");
   try {
-    if (!fs.lstatSync(gitDir).isDirectory()) return [];
-    // Git matches both the original and real paths. Neither may be a pattern.
-    return [gitDir, fs.realpathSync(gitDir)].filter((dir) => !/[?*\[\\\r\n]/.test(dir));
+    if (!fs.lstatSync(gitDir).isDirectory()) return null;
+    const real = fs.realpathSync(gitDir);
+    return /[?*\[\\\r\n]/.test(real) ? null : real;
   } catch {
-    return [];
+    return null;
   }
 }
 
@@ -84,9 +84,11 @@ function checkIgnoreConfig(env, scope, repo) {
       (records.length === 1 || records.length === 2 && records.includes(globalIgnore))) {
     target = workdir;
     expectedIgnore = workdirIgnore;
-  } else if (records.length === 1 && cloneGitDirs(repo).some((dir) =>
-    [global, workdir].some((file) => records[0] === `includeif.gitdir:${dir}.path\n${file}`))) {
-    target = records[0].split("\n", 2)[1];
+  } else if (records.length === 1) {
+    const gitDir = cloneGitDir(repo);
+    if (gitDir) {
+      target = [global, workdir].find((file) => records[0] === `includeif.gitdir:${gitDir}.path\n${file}`);
+    }
     expectedIgnore = globalIgnore;
   }
   if (target) {

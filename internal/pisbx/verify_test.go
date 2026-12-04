@@ -363,11 +363,9 @@ func TestGuestCloneScopedGitIgnore(t *testing.T) {
 	target := filepath.Join(home, ".gitconfig_global")
 	ignore := filepath.Join(home, ".gitignore_global")
 	ignoreOnly := fmt.Sprintf("[core]\n\texcludesFile = %q\n", ignore)
-	gitDir := filepath.Join(repo, ".git")
 	conditional := func(condition, file string) string {
 		return fmt.Sprintf("[includeIf %q]\n\tpath = %q\n", condition, file)
 	}
-	exact := conditional("gitdir:"+gitDir, target)
 	env := []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "GIT_CONFIG_NOSYSTEM=1",
 		"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=include.path", "GIT_CONFIG_VALUE_0=" + scope}
 	for _, dir := range []string{repo, otherRepo} {
@@ -377,10 +375,20 @@ func TestGuestCloneScopedGitIgnore(t *testing.T) {
 			t.Fatalf("git init: %v (%s)", err, raw)
 		}
 	}
+	gitDir, err := filepath.EvalSymlinks(filepath.Join(repo, ".git"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	repoAlias := filepath.Join(home, "clone_alias")
+	if err := os.Symlink(repo, repoAlias); err != nil {
+		t.Fatal(err)
+	}
+	exact := conditional("gitdir:"+gitDir, target)
 	putFile(t, ignore, "ignored.txt\n")
 	for _, tc := range []struct{ name, root, nested, want string }{
 		{"exact clone", exact, ignoreOnly, "ignore-only"},
 		{"other clone", conditional("gitdir:"+filepath.Join(otherRepo, ".git"), target), ignoreOnly, "include-conditional"},
+		{"alias condition", conditional("gitdir:"+filepath.Join(repoAlias, ".git"), target), ignoreOnly, "include-conditional"},
 		{"wildcard", conditional("gitdir:"+repo+"/*", target), ignoreOnly, "include-conditional"},
 		{"trailing slash", conditional("gitdir:"+gitDir+"/", target), ignoreOnly, "include-conditional"},
 		{"case insensitive", conditional("gitdir/i:"+gitDir, target), ignoreOnly, "include-conditional"},
@@ -398,7 +406,7 @@ func TestGuestCloneScopedGitIgnore(t *testing.T) {
 			if tc.nested != "" {
 				putFile(t, target, tc.nested)
 			}
-			cmd := exec.Command(node, script, repo)
+			cmd := exec.Command(node, script, repoAlias)
 			cmd.Env = env
 			output, err := cmd.CombinedOutput()
 			var report struct{ Git string }
