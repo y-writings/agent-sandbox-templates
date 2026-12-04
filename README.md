@@ -104,6 +104,19 @@ pi-sbx collect task-a         # fetch commits and review diff (never merges)
 pi-sbx rm task-a --preserve   # save preserve/task-a/<branch> and remove sandbox
 ```
 
+#### Open a Bash shell while Pi is running
+
+Run this from a second terminal on the host. Replace `task-a` with the sandbox
+name shown by `pi-sbx ls`.
+
+```bash
+sbx exec -it task-a bash
+```
+
+Bash runs in the same sandbox VM, outside Pi's Bubblewrap namespace. Use
+`pi-sbx attach NAME` to open Pi in its isolated session. See
+[operator access to the VM](docs/security.md#not-protected).
+
 ## Commands
 
 <!-- prettier-ignore -->
