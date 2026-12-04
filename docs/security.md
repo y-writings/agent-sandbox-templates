@@ -1,5 +1,10 @@
 # Security & Architecture
 
+The Pi examples below also describe the checks, clone lifecycle, and loopback
+relay used by `opencode-sbx`. Its managed OpenCode configuration selects the
+LM Studio-compatible provider, disables native LM Studio model discovery,
+and denies OpenCode MCP servers, plugins, and web search.
+
 ## Threat model
 
 ### Protected
@@ -100,12 +105,11 @@ allow` opens that destination afterwards (`pi-sbx` will refuse to start new
    at any path, or another refusal at the same destination, makes authority-only
    evidence inconclusive. The throwaway sandbox never starts pi and runs probes
    serially. The GitHub API probe sends no authentication header.
-4. **Shared core vs. per-agent kits**: `internal/pisbx/` and `shared/policies/`
-   own network rules, the secret guard, host settings, clone lifecycle, collect,
-   and verification. `templates/pi/` contains only the schemaVersion 2 kit,
-   rendered configuration templates, image digest pin, and guest scripts.
-   Future templates (`opencode`, `codex`, `claude-code`) share these constraints
-   and reuse the Go core.
+4. **Shared core and agent kits**: `internal/pisbx/` owns the secret guard,
+   host settings, clone lifecycle, collect, and verification. Both templates
+   use the network rules from `shared/policies/` and launcher and probes from
+   `shared/guest/`. Each agent has a schemaVersion 2 spec, model configuration
+   templates, and image digest pin.
 
 ## References
 

@@ -162,7 +162,7 @@ func copyGuestScript(t *testing.T, file string) (node, script string) {
 	if err != nil {
 		t.Skip("Node is needed to exercise the guest probe")
 	}
-	raw, err := assets.Pi.ReadFile(kitSource + "/files/home/" + file)
+	raw, err := assets.Files.ReadFile(sharedGuest + file)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -167,14 +167,16 @@ so other sandboxes do not gain access to LM Studio.
 ## Repository layout
 
 ```text
-cmd/pi-sbx/                CLI entry point
+cmd/pi-sbx/                Pi CLI entry point
+cmd/opencode-sbx/          OpenCode CLI entry point
 internal/pisbx/            setup, policy, guard, lifecycle, verify, update
 shared/policies/           LM Studio network rules
-templates/pi/              schemaVersion 2 kit, digest pin, guest probe
-templates/opencode/        stub
+shared/guest/              session launcher and guest probes
+templates/pi/              Pi kit and digest pin
+templates/opencode/        OpenCode kit and digest pin
 templates/codex/           stub
 templates/claude-code/     stub
-config.env.example         allowed keys for ~/.config/pi-sbx/config.env
+config.env.example         allowed keys for each CLI's local config.env
 docs/                      usage and security documentation
 ```
 

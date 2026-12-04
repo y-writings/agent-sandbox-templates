@@ -51,7 +51,7 @@ func TestStateHomePrecedence(t *testing.T) {
 		{"PI_SBX_HOME", "/local/state", "/local/state"},
 	} {
 		t.Setenv(tt.env, tt.value)
-		got, err := stateHome()
+		got, err := piTemplate.stateHome()
 		if err != nil || got != tt.want {
 			t.Fatalf("stateHome() = %s, %v; want %s", got, err, tt.want)
 		}
@@ -59,7 +59,7 @@ func TestStateHomePrecedence(t *testing.T) {
 }
 
 func TestPolicyRulesAndAllowList(t *testing.T) {
-	raw, err := assets.Pi.ReadFile(policyFile)
+	raw, err := assets.Files.ReadFile(policyFile)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -320,7 +320,7 @@ func TestRegistryDigestRequiresValidIndex(t *testing.T) {
 				}
 				return response, nil
 			})}
-			digest, err := registryDigest(context.Background(), client)
+			digest, err := registryDigest(context.Background(), client, piTemplate.imageRepo())
 			if tt.valid && (digest != want || err != nil) || !tt.valid && err == nil {
 				t.Fatalf("registryDigest() = %q, %v", digest, err)
 			}

@@ -1,10 +1,9 @@
-// Package pisbx implements the pi-sbx host CLI.
+// Package pisbx implements the shared sandbox host CLI.
 package pisbx
 
 import (
 	"bytes"
 	"context"
-	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -14,33 +13,34 @@ import (
 	"strings"
 )
 
-const help = `pi-sbx — run pi inside Docker Sandboxes, talking only to host LM Studio.
+const help = `{cli} — run {agent} inside Docker Sandboxes, talking only to host LM Studio.
 
-  pi-sbx setup [--check] [--set-preset deny-all]
-  pi-sbx build
-  pi-sbx verify [--keep]
-  pi-sbx                      fresh sandbox, then pi
-  pi-sbx run [--name NAME]    fresh sandbox, then pi
-  pi-sbx attach NAME
-  pi-sbx ls
-  pi-sbx collect NAME [--base REF] [--since SHA] [--patch]
-  pi-sbx sync NAME --from HOST_BRANCH
-  pi-sbx import NAME --sha SHA --into HOST_BRANCH
-  pi-sbx stop NAME
-  pi-sbx rm NAME [--preserve | --discard]
-  pi-sbx update
+  {cli} setup [--check] [--set-preset deny-all]
+  {cli} build
+  {cli} verify [--keep]
+  {cli}                      fresh sandbox, then {agent}
+  {cli} run [--name NAME]    fresh sandbox, then {agent}
+  {cli} attach NAME
+  {cli} ls
+  {cli} collect NAME [--base REF] [--since SHA] [--patch]
+  {cli} sync NAME --from HOST_BRANCH
+  {cli} import NAME --sha SHA --into HOST_BRANCH
+  {cli} stop NAME
+  {cli} rm NAME [--preserve | --discard]
+  {cli} update
 
 Run setup before sandbox operations. The config.env file lives in
-$PI_SBX_HOME, $XDG_CONFIG_HOME/pi-sbx, or ~/.config/pi-sbx, in that order.
+${home}, $XDG_CONFIG_HOME/{cli}, or ~/.config/{cli}, in that order.
 
-pi-sbx run uses the Git checkout containing the working directory.
-pi-sbx attach uses the checkout recorded when the sandbox was created.
+{cli} run uses the Git checkout containing the working directory.
+{cli} attach uses the checkout recorded when the sandbox was created.
 `
 
 type commandRunner func(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer, name string, args ...string) error
 
 type app struct {
 	ctx        context.Context
+	template   agentTemplate
 	home       string
 	in         io.Reader
 	out, err   io.Writer
@@ -50,8 +50,17 @@ type app struct {
 
 // Run executes one invocation of pi-sbx.
 func Run(ctx context.Context, args []string, in, out, stderr *os.File) error {
+	return run(ctx, piTemplate, args, in, out, stderr)
+}
+
+// RunOpenCode executes one invocation of opencode-sbx.
+func RunOpenCode(ctx context.Context, args []string, in, out, stderr *os.File) error {
+	return run(ctx, openCodeTemplate, args, in, out, stderr)
+}
+
+func run(ctx context.Context, template agentTemplate, args []string, in, out, stderr *os.File) error {
 	a := app{
-		ctx: ctx, in: in, out: out, err: stderr,
+		ctx: ctx, template: template, in: in, out: out, err: stderr,
 		terminal: isTerminal(in) && isTerminal(out), runCommand: runCommand,
 	}
 	return a.execute(args)
@@ -63,18 +72,19 @@ func (a *app) execute(args []string) error {
 		command, args = args[0], args[1:]
 	}
 	if command == "help" || command == "-h" || command == "--help" {
-		fmt.Fprint(a.out, help)
+		fmt.Fprint(a.out, strings.NewReplacer("{cli}", a.template.cli(), "{agent}", a.template.displayName,
+			"{home}", a.template.homeEnv()).Replace(help))
 		return nil
 	}
 	switch command {
 	case "setup", "build", "verify", "run", "attach", "collect", "sync", "import", "ls", "stop", "rm", "update":
 	default:
-		return fmt.Errorf("unknown command: %s (try: pi-sbx help)", command)
+		return fmt.Errorf("unknown command: %s (try: %s help)", command, a.template.cli())
 	}
 
 	if a.home == "" {
 		var err error
-		a.home, err = stateHome()
+		a.home, err = a.template.stateHome()
 		if err != nil {
 			return err
 		}
@@ -109,7 +119,7 @@ func (a *app) execute(args []string) error {
 					record, err = a.sandboxRecord(name)
 				}
 			} else {
-				name, err = oneName("attach", args)
+				name, err = a.oneName("attach", args)
 				if err == nil {
 					record, err = a.attach(name)
 				}
@@ -123,15 +133,15 @@ func (a *app) execute(args []string) error {
 			return err
 		}
 		if !a.terminal {
-			return errors.New("refusing to start pi without a terminal")
+			return fmt.Errorf("refusing to start %s without a terminal", a.template.displayName)
 		}
 		defer session.Close()
-		a.say("starting pi in %s", name)
-		return a.sbx(append([]string{"exec", "-it", name, "--"}, sessionArgs(record["port"], record["repo"], "pi")...)...)
+		a.say("starting %s in %s", a.template.displayName, name)
+		return a.sbx(append([]string{"exec", "-it", name, "--"}, sessionArgs(record["port"], record["repo"], a.template.launchArgs()...)...)...)
 	case "collect", "sync", "import":
 		return a.reviewCommand(command, args)
 	case "stop":
-		name, err := oneName(command, args)
+		name, err := a.oneName(command, args)
 		if err != nil {
 			return err
 		}
@@ -143,19 +153,19 @@ func (a *app) execute(args []string) error {
 			return nil
 		})
 	case "rm":
-		name, mode, err := removeOptions(args)
+		name, mode, err := a.removeOptions(args)
 		if err != nil {
 			return err
 		}
 		return a.withLock(func() error { return a.remove(name, mode) })
 	case "verify":
 		if len(args) > 1 || len(args) == 1 && args[0] != "--keep" {
-			return errors.New("usage: pi-sbx verify [--keep]")
+			return fmt.Errorf("usage: %s verify [--keep]", a.template.cli())
 		}
 		return a.withLock(func() error { return a.verify(len(args) == 1) })
 	default:
 		if len(args) != 0 {
-			return fmt.Errorf("usage: pi-sbx %s", command)
+			return fmt.Errorf("usage: %s %s", a.template.cli(), command)
 		}
 		switch command {
 		case "build":
@@ -172,7 +182,7 @@ func (a *app) execute(args []string) error {
 			return a.withLock(a.update)
 		}
 	}
-	panic("unhandled pi-sbx command")
+	panic("unhandled sandbox command")
 }
 
 func (a *app) reviewCommand(command string, args []string) error {
@@ -200,17 +210,17 @@ func (a *app) reviewCommand(command string, args []string) error {
 	}
 	if len(args) == 0 || flags.Parse(args[1:]) != nil || flags.NArg() != 0 ||
 		command == "sync" && from == "" || command == "import" && (sha == "" || into == "") {
-		return fmt.Errorf("usage: pi-sbx %s NAME %s", command, usage)
+		return fmt.Errorf("usage: %s %s NAME %s", a.template.cli(), command, usage)
 	}
-	name, err := oneName(command, args[:1])
+	name, err := a.oneName(command, args[:1])
 	if err != nil {
 		return err
 	}
 	return a.withLock(func() error { return action(name) })
 }
 
-func stateHome() (string, error) {
-	if home := os.Getenv("PI_SBX_HOME"); home != "" {
+func (t agentTemplate) stateHome() (string, error) {
+	if home := os.Getenv(t.homeEnv()); home != "" {
 		return filepath.Abs(home)
 	}
 	dir := os.Getenv("XDG_CONFIG_HOME")
@@ -222,7 +232,7 @@ func stateHome() (string, error) {
 		// Retain the Bash CLI's ~/.config location on macOS as well.
 		dir = filepath.Join(home, ".config")
 	}
-	return filepath.Abs(filepath.Join(dir, "pi-sbx"))
+	return filepath.Abs(filepath.Join(dir, t.cli()))
 }
 
 func runCommand(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer, name string, args ...string) error {

@@ -11,13 +11,12 @@ import (
 )
 
 const (
-	imageRepository = "sbx/pi-image"
-	ociIndex        = "application/vnd.oci.image.index.v1+json"
-	dockerList      = "application/vnd.docker.distribution.manifest.list.v2+json"
+	ociIndex   = "application/vnd.oci.image.index.v1+json"
+	dockerList = "application/vnd.docker.distribution.manifest.list.v2+json"
 )
 
-func registryDigest(ctx context.Context, client *http.Client) (string, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://auth.docker.io/token?service=registry.docker.io&scope=repository:"+imageRepository+":pull", nil)
+func registryDigest(ctx context.Context, client *http.Client, repository string) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://auth.docker.io/token?service=registry.docker.io&scope=repository:"+repository+":pull", nil)
 	if err != nil {
 		return "", err
 	}
@@ -33,7 +32,7 @@ func registryDigest(ctx context.Context, client *http.Client) (string, error) {
 	if err := json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(&auth); err != nil || auth.Token == "" {
 		return "", errors.New("registry authentication did not return a token")
 	}
-	req, err = http.NewRequestWithContext(ctx, http.MethodHead, "https://registry-1.docker.io/v2/"+imageRepository+"/manifests/latest", nil)
+	req, err = http.NewRequestWithContext(ctx, http.MethodHead, "https://registry-1.docker.io/v2/"+repository+"/manifests/latest", nil)
 	if err != nil {
 		return "", err
 	}

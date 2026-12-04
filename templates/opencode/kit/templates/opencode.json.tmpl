@@ -1,0 +1,31 @@
+{
+  "model": "sandbox-lmstudio/local",
+  "update": "disable",
+  "providers": {
+    "lmstudio": {
+      "settings": { "baseURL": "" }
+    },
+    "sandbox-lmstudio": {
+      "name": "LM Studio (host)",
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": {
+        "baseURL": "http://127.0.0.1:1234/v1"
+      },
+      "models": {
+        "local": {
+          "modelID": "__MODEL_ID__",
+          "name": "__MODEL_ID__",
+          "capabilities": { "tools": true },
+          "limit": { "context": __CONTEXT_WINDOW__, "output": __MAX_TOKENS__ }
+        }
+      }
+    }
+  },
+  "policies": [
+    { "action": "provider.use", "resource": "*", "effect": "deny" },
+    { "action": "provider.use", "resource": "sandbox-lmstudio", "effect": "allow" },
+    { "action": "mcp.use", "resource": "*", "effect": "deny" },
+    { "action": "plugin.use", "resource": "*", "effect": "deny" },
+    { "action": "websearch.use", "resource": "*", "effect": "deny" }
+  ]
+}

@@ -31,7 +31,6 @@ var (
 
 const (
 	policyFile    = "shared/policies/lmstudio.rules"
-	pinnedDigest  = "templates/pi/image.digest"
 	configExample = "config.env.example"
 )
 
@@ -39,7 +38,7 @@ func (a *app) loadConfig() (config, error) {
 	path := filepath.Join(a.home, "config.env")
 	raw, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return config{}, fmt.Errorf("no config at %s. Run: pi-sbx setup", path)
+		return config{}, fmt.Errorf("no config at %s. Run: %s setup", path, a.template.cli())
 	}
 	if err != nil {
 		return config{}, err
@@ -170,8 +169,8 @@ func (a *app) readDigest() (string, error) {
 	path := filepath.Join(a.home, "image.digest")
 	raw, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		path = pinnedDigest
-		raw, err = assets.Pi.ReadFile(path)
+		path = a.template.source() + "/image.digest"
+		raw, err = assets.Files.ReadFile(path)
 	}
 	if err != nil {
 		return "", err
@@ -187,7 +186,7 @@ func (a *app) requireSetup() error {
 	path := filepath.Join(a.home, "setup.stamp")
 	stat, err := os.Stat(path)
 	if errors.Is(err, fs.ErrNotExist) || err == nil && !stat.Mode().IsRegular() {
-		return errors.New("pi-sbx is not set up. Run: pi-sbx setup")
+		return fmt.Errorf("%s is not set up. Run: %s setup", a.template.cli(), a.template.cli())
 	}
 	return err
 }
@@ -208,22 +207,30 @@ type verificationField struct {
 	key, value string
 }
 
-func verifyValues(version, digest, port string) ([]verificationField, error) {
-	rules, err := assets.Pi.ReadFile(policyFile)
+func (a *app) verifyValues(version, digest string, cfg config) ([]verificationField, error) {
+	rules, err := assets.Files.ReadFile(policyFile)
 	if err != nil {
 		return nil, err
 	}
-	return []verificationField{
+	fields := []verificationField{
 		{"verification", "4"},
 		{"sbx_version", version},
 		{"image", digest},
-		{"port", port},
+		{"port", cfg.port},
 		{"rules", fmt.Sprintf("%x", sha256.Sum256(rules))},
-	}, nil
+	}
+	if a.template.name == openCodeTemplate.name {
+		kit, err := a.template.kitHash(cfg, digest)
+		if err != nil {
+			return nil, err
+		}
+		fields = append(fields, verificationField{"kit", kit})
+	}
+	return fields, nil
 }
 
-func verificationStamp(version, digest, port string) (string, error) {
-	fields, err := verifyValues(version, digest, port)
+func (a *app) verificationStamp(version, digest string, cfg config) (string, error) {
+	fields, err := a.verifyValues(version, digest, cfg)
 	if err != nil {
 		return "", err
 	}
@@ -234,21 +241,21 @@ func verificationStamp(version, digest, port string) (string, error) {
 	return stamp.String(), nil
 }
 
-func (a *app) requireVerified(version, digest, port string) error {
+func (a *app) requireVerified(version, digest string, cfg config) error {
 	got, err := readRecord(filepath.Join(a.home, "verified.stamp"))
 	if errors.Is(err, fs.ErrNotExist) {
-		return errors.New("verify has not passed. Run: pi-sbx verify")
+		return fmt.Errorf("verify has not passed. Run: %s verify", a.template.cli())
 	}
 	if err != nil {
 		return err
 	}
-	want, err := verifyValues(version, digest, port)
+	want, err := a.verifyValues(version, digest, cfg)
 	if err != nil {
 		return err
 	}
 	for _, field := range want {
 		if got[field.key] != field.value {
-			return errors.New("verify stamp does not match the current verification checks, sbx version, image digest, port, or policy file. Run: pi-sbx verify")
+			return fmt.Errorf("verify stamp does not match the current %s. Run: %s verify", field.key, a.template.cli())
 		}
 	}
 	return nil
@@ -290,15 +297,15 @@ func removeFile(path string) error {
 	return err
 }
 
-func newName() string {
+func (t agentTemplate) newName() string {
 	var suffix [2]byte
 	rand.Read(suffix[:])
-	return fmt.Sprintf("pi-%s-%x", time.Now().UTC().Format("20060102150405"), suffix)
+	return fmt.Sprintf("%s-%s-%x", t.name, time.Now().UTC().Format("20060102150405"), suffix)
 }
 
-func oneName(command string, args []string) (string, error) {
+func (a *app) oneName(command string, args []string) (string, error) {
 	if len(args) != 1 {
-		return "", fmt.Errorf("usage: pi-sbx %s NAME", command)
+		return "", fmt.Errorf("usage: %s %s NAME", a.template.cli(), command)
 	}
 	if err := checkSandboxName(args[0]); err != nil {
 		return "", err

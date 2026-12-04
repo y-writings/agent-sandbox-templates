@@ -64,7 +64,7 @@ func (a *app) hostModelIDs(port string) ([]string, error) {
 }
 
 func (a *app) update() error {
-	digest, err := registryDigest(a.ctx, httpClient(30*time.Second))
+	digest, err := registryDigest(a.ctx, httpClient(30*time.Second), a.template.imageRepo())
 	if err != nil {
 		return err
 	}
@@ -75,6 +75,6 @@ func (a *app) update() error {
 		return err
 	}
 	a.say("recorded %s for new sandboxes", digest)
-	a.info("Run pi-sbx verify before starting pi again.")
+	a.info("Run %s verify before starting %s again.", a.template.cli(), a.template.displayName)
 	return nil
 }

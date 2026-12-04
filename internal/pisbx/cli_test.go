@@ -32,6 +32,7 @@ type fakeSBX struct {
 	gatewayConfigured           bool
 	gatewayServers              []string
 	sessionReachable            bool
+	openCodeInferenceError      bool
 	inspectRepo                 string
 	blocked                     []policyLogEntry
 }
@@ -48,7 +49,7 @@ func newTestApp(t *testing.T) (*app, *fakeSBX, *bytes.Buffer) {
 	t.Setenv("GIT_COMMITTER_EMAIL", "test@localhost")
 	fake := &fakeSBX{sandboxes: make(map[string]string)}
 	var output bytes.Buffer
-	a := &app{ctx: context.Background(), home: home, out: &output, err: &output, runCommand: fake.run}
+	a := &app{ctx: context.Background(), template: piTemplate, home: home, out: &output, err: &output, runCommand: fake.run}
 	return a, fake, &output
 }
 
@@ -211,7 +212,7 @@ func (s *fakeSBX) guest(ctx context.Context, out, stderr io.Writer, guest string
 					fmt.Fprintln(out, "error=dns")
 				}
 				return nil
-			case "http://127.0.0.1:1234/mcp":
+			case "http://127.0.0.1:1234/mcp", "http://127.0.0.1:1234/api/v1/models":
 				fmt.Fprintln(out, "status=403\nDenied by pi-sbx LM Studio relay")
 				return nil
 			}
@@ -219,6 +220,16 @@ func (s *fakeSBX) guest(ctx context.Context, out, stderr io.Writer, guest string
 		args = args[4:]
 	}
 	switch args[0] {
+	case openCodeInGuest:
+		if !slices.Contains(args, "--standalone") || !slices.Contains(args, "--format") {
+			return errors.New("OpenCode verification must use standalone JSON mode")
+		}
+		if s.openCodeInferenceError {
+			fmt.Fprintln(out, `{"type":"error"}`)
+		} else {
+			fmt.Fprintln(out, `{"type":"text","part":{"text":"OK"}}`)
+		}
+		return nil
 	case "git":
 		if args[3] == "status" {
 			if s.badStatus {
@@ -355,7 +366,12 @@ func putVerified(t *testing.T, a *app, port string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	stamp, err := verificationStamp(fakeVersion, digest, port)
+	cfg, err := a.loadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.port = port
+	stamp, err := a.verificationStamp(fakeVersion, digest, cfg)
 	if err != nil {
 		t.Fatal(err)
 	}

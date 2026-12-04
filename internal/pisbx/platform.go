@@ -32,7 +32,7 @@ func (a *app) withLock(action func() error) error {
 			return action()
 		}
 		if !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EINTR) {
-			return fmt.Errorf("lock pi-sbx state: %w", err)
+			return fmt.Errorf("lock %s state: %w", a.template.cli(), err)
 		}
 		select {
 		case <-a.ctx.Done():
@@ -52,7 +52,7 @@ func (a *app) lockSession(name string) (*os.File, error) {
 	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		file.Close()
 		if errors.Is(err, syscall.EWOULDBLOCK) {
-			return nil, fmt.Errorf("sandbox %s has an active pi session; exit the session first", name)
+			return nil, fmt.Errorf("sandbox %s has an active %s session; exit the session first", name, a.template.displayName)
 		}
 		return nil, fmt.Errorf("lock sandbox %s session: %w", name, err)
 	}
