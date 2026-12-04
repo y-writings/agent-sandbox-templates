@@ -56,6 +56,9 @@ func (a *app) attach(name string) error {
 	if record["port"] != cfg.port {
 		return fmt.Errorf("sandbox %s was created for LM Studio port %q and config is now %s. Create a fresh sandbox with: pi-sbx run", name, record["port"], cfg.port)
 	}
+	if record["session"] != "loopback" {
+		return fmt.Errorf("sandbox %s predates isolated pi sessions. Collect its work and create a fresh sandbox with: pi-sbx run", name)
+	}
 	exists, err := a.sandboxExists(name)
 	if err != nil {
 		return err
@@ -160,7 +163,7 @@ func (a *app) configureSandbox(name, repo, port, digest string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return err
 	}
-	record := fmt.Sprintf("mode=clone\nrepo=%s\nport=%s\nimage=%s\n", repo, port, digest)
+	record := fmt.Sprintf("mode=clone\nrepo=%s\nport=%s\nimage=%s\nsession=loopback\n", repo, port, digest)
 	return writeFile(path, []byte(record))
 }
 

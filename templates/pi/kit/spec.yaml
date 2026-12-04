@@ -35,6 +35,9 @@ environment:
     PI_SKIP_VERSION_CHECK: "1"
 setup:
   install:
+    - command: 'install -D -m 0644 /home/agent/pi-sbx-session.js /usr/local/lib/pi-sbx/session.js'
+      user: "0"
+      description: Install the protected Pi session launcher
     - command: 'mkdir -p /home/agent/.pi/agent && chown -R agent:agent /home/agent/.pi && rm -f /home/agent/.pi/agent/auth.json /home/agent/.pi/agent/mcp.json'
       user: "0"
       description: Own the pi config directory and drop any copied auth or MCP file

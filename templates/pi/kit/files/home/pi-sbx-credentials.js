@@ -87,7 +87,9 @@ function checkIgnoreConfig(env, scope, repo) {
   } else if (records.length === 1) {
     const gitDir = cloneGitDir(repo);
     if (gitDir) {
-      target = [global, workdir].find((file) => records[0] === `includeif.gitdir:${gitDir}.path\n${file}`);
+      const workspaceIgnore = path.join(home, ".gitconfig_workspace_ignore");
+      target = [workspaceIgnore, global, workdir]
+        .find((file) => records[0] === `includeif.gitdir:${gitDir}.path\n${file}`);
     }
     expectedIgnore = globalIgnore;
   }
@@ -146,115 +148,6 @@ function checkMCP(env) {
   return env[name] === "" ? "reference-empty" : "reference-absent";
 }
 
-function isObject(value) {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
-function parseMCPJSON(text) {
-  const value = JSON.parse(text);
-  // JSON.parse accepts duplicate members. Check the already-validated JSON
-  // before using its last value as evidence that a capability is absent.
-  const objects = [];
-  for (const [token, key] of text.matchAll(/("(?:[^"\\]|\\.)*")\s*:|"(?:[^"\\]|\\.)*"|[{}]/gs)) {
-    if (token === "{") objects.push(new Set());
-    if (token === "}") objects.pop();
-    if (key) {
-      const members = objects.at(-1);
-      const name = JSON.parse(key);
-      if (members.has(name)) throw new Error();
-      members.add(name);
-    }
-  }
-  return value;
-}
-
-async function readMCPReply(response, id) {
-  const type = response.headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase();
-  if (response.status !== 200 || !response.body ||
-      !["application/json", "text/event-stream"].includes(type)) throw new Error();
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder("utf-8", { fatal: true });
-  let bytes = 0;
-  let text = "";
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      bytes += value.byteLength;
-      if (bytes > 64 * 1024) throw new Error();
-      text += decoder.decode(value, { stream: true });
-    }
-    text += decoder.decode();
-  } finally {
-    void reader.cancel().catch(() => {});
-  }
-  if (type === "text/event-stream") {
-    // An MCP POST stream should close after its reply. Require a complete,
-    // unambiguous response before accepting an empty inventory.
-    const events = text.split(/\r?\n\r?\n/);
-    if (events.pop().trim()) throw new Error();
-    const messages = events.map((event) => event.split(/\r?\n/)
-      .filter((line) => line.startsWith("data:")).map((line) => line.slice(5).replace(/^ /, "")).join("\n"))
-      .filter(Boolean);
-    if (messages.length !== 1) throw new Error();
-    text = messages[0];
-  }
-  const reply = parseMCPJSON(text);
-  if (!isObject(reply) || reply.jsonrpc !== "2.0" || reply.id !== id ||
-      "method" in reply || "error" in reply || !isObject(reply.result)) throw new Error();
-  return reply.result;
-}
-
-async function checkMCPTools(env) {
-  const unverified = "gateway-static-empty-tools-unverified";
-  if (checkMCP(env) !== "guest-env-set-route-unverified" ||
-      env.MCP_SENTINEL_TOKEN_NAME !== "proxy-managed") return unverified;
-  try {
-    const endpoint = new URL(env.MCP_GATEWAY_URL);
-    if (!["http:", "https:"].includes(endpoint.protocol) ||
-        endpoint.username || endpoint.password || endpoint.search || endpoint.hash) return unverified;
-    const headers = {
-      accept: "application/json, text/event-stream",
-      "content-type": "application/json",
-      // Docker's literal proxy placeholder. Never forward a token or follow redirects.
-      authorization: "Bearer proxy-managed",
-    };
-    const signal = AbortSignal.timeout(5000);
-    const post = (message) => fetch(endpoint, {
-      method: "POST", headers, body: JSON.stringify({ jsonrpc: "2.0", ...message }), redirect: "error", signal,
-    });
-    const initialize = await post({
-      id: 1, method: "initialize",
-      params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "pi-sbx-verify", version: "1" } },
-    });
-    const info = await readMCPReply(initialize, 1);
-    if (!["2025-11-25", "2025-06-18", "2025-03-26"].includes(info.protocolVersion) ||
-        !isObject(info.capabilities) || !isObject(info.serverInfo) ||
-        typeof info.serverInfo.name !== "string" || typeof info.serverInfo.version !== "string") return unverified;
-    if (Object.keys(info.capabilities).some((name) => !["tools", "logging"].includes(name))) {
-      return "gateway-capabilities-present";
-    }
-    if (!isObject(info.capabilities.tools) ||
-        "logging" in info.capabilities && !isObject(info.capabilities.logging)) return unverified;
-    headers["mcp-protocol-version"] = info.protocolVersion;
-    const session = initialize.headers.get("mcp-session-id");
-    if (session !== null) {
-      if (!/^[\x21-\x7e]{1,256}$/.test(session)) return unverified;
-      headers["mcp-session-id"] = session;
-    }
-    const notified = await post({ method: "notifications/initialized" });
-    if (notified.body) await notified.body.cancel();
-    if (notified.status !== 202) return unverified;
-    const list = await readMCPReply(await post({ id: 2, method: "tools/list" }), 2);
-    if (!Array.isArray(list.tools)) return unverified;
-    if (list.tools.length) return "gateway-tools-present";
-    if ("nextCursor" in list) return unverified;
-    return "gateway-static-no-exposed-capabilities";
-  } catch {
-    return unverified;
-  }
-}
-
 function checkAuthFiles(home) {
   if (!home || !path.isAbsolute(home)) return "unknown";
   for (const file of [".ssh", ".aws", ".config/gh", ".git-credentials", ".config/git/credentials", ".netrc", ".pi/agent/auth.json", ".pi/agent/mcp.json"]) {
@@ -290,8 +183,4 @@ async function main(env, repo) {
 }
 
 // Keep exception messages out of the report as they may contain guest paths.
-const argument = process.argv[2];
-const report = argument === "--mcp-tools"
-  ? checkMCPTools(process.env).then((status) => console.log(status))
-  : main(process.env, argument);
-report.catch(() => { process.exitCode = 2; });
+main(process.env, process.argv[2]).catch(() => { process.exitCode = 2; });

@@ -97,6 +97,7 @@ func (a *app) execute(args []string) error {
 	switch command {
 	case "run", "attach":
 		var name string
+		var record map[string]string
 		var session *os.File
 		err := a.withLock(func() error {
 			var err error
@@ -109,6 +110,10 @@ func (a *app) execute(args []string) error {
 				}
 			}
 			if err == nil && a.terminal {
+				record, err = a.sandboxRecord(name)
+				if err != nil {
+					return err
+				}
 				session, err = a.lockSession(name)
 			}
 			return err
@@ -121,7 +126,7 @@ func (a *app) execute(args []string) error {
 		}
 		defer session.Close()
 		a.say("starting pi in %s", name)
-		return a.sbx("exec", "-it", name, "--", "pi")
+		return a.sbx(append([]string{"exec", "-it", name, "--"}, sessionArgs(record["port"], record["repo"], "pi")...)...)
 	case "stop", "collect":
 		name, err := oneName(command, args)
 		if err != nil {
