@@ -110,35 +110,31 @@ allow` opens that destination afterwards (`pi-sbx` will refuse to start new
   [Models](https://docs.pi.dev/latest/models),
   [Settings](https://docs.pi.dev/latest/settings)
 
-### Evidence needed for host MCP and indexed Git verification
+### Host MCP and indexed Git verification
 
-A nonempty guest gateway setting fails verification. When local `sbx inspect`
-reports the gateway mode or connected servers, the verifier reports a fixed
-category such as `gateway-dynamic`, `gateway-servers-present`, or
-`gateway-static-empty-tools-unverified`. Missing or ambiguous inventory produces
-`guest-env-set-route-unverified`. A populated gateway token produces
-`reference-set`. The diagnostics omit endpoints, server names and token values.
+The verifier checks per-sandbox `sbx inspect --json` and the guest environment.
+It reports `gateway-disabled` when inspect explicitly reports a disabled gateway
+and the guest has no gateway URL. Docker documents
+[`--static-mcp none`](https://docs.docker.com/ai/sandboxes/mcp-gateway/#start-without-mcp-servers)
+as an empty static server set with dynamic discovery disabled.
 
-The [Docker MCP gateway docs](https://docs.docker.com/ai/sandboxes/mcp-gateway/#choose-an-mcp-mode)
-describe `--static-mcp none` as selecting an empty static server set with dynamic
-discovery disabled. Even when `sbx inspect` reports a static, empty inventory,
-the verifier still needs evidence about the gateway's built-in tools before it
-can confirm isolation.
-
-For a fresh local macOS v0.55.0 sandbox created with this kit and
-`--static-mcp none`, the missing evidence is the injector of the guest gateway
-setting and a daemon-supported, sandbox-scoped effective state that accounts
-for both static and dynamically available routes, including gateway management
-tools. Record only the command or schema version, field names, types, counts
-and redacted state categories. Distinguish a valid empty state from missing,
-partial or unavailable output. If a host route exists, identify the supported
-disable control and verify the resulting effective state on a fresh guest.
+For an enabled static gateway with no registered servers, the guest initializes
+an MCP session and requests `tools/list`. A complete empty tool list and no
+other host-facing MCP capabilities produce
+`gateway-static-no-exposed-capabilities`. Exposed tools, including
+[built-in gateway tools](https://docs.docker.com/ai/sandboxes/mcp-gateway/#built-in-gateway-tools),
+cause verification to fail. Missing, partial, conflicting or unauthorized
+responses also cause verification to fail. The diagnostic omits endpoints,
+server and tool names, session IDs and token values.
 
 For Git, the verifier inspects files with Git's include traversal disabled. The
 workspace ignore configuration can be a direct `core.excludesfile` entry or a
 single explicit include of `$HOME/.gitconfig_workdir` whose only entry points to
 `$HOME/.gitignore_workdir`. The root may also set `$HOME/.gitignore_global` as
-its ignore file. Conditional includes, deeper chains and unexpected files or
-keys fail verification. For additional investigation, record the failing
+its ignore file. An exact `includeIf.gitdir` for the current clone's `.git`
+can instead reference `$HOME/.gitconfig_global` or `$HOME/.gitconfig_workdir`
+with only `core.excludesfile` set to `$HOME/.gitignore_global`. Other
+conditions, deeper chains and unexpected files or keys fail verification.
+For additional investigation, record the failing
 category, indexed pair count and classified key sources. Omit raw keys,
 values, paths, endpoints, tokens and environment dumps.

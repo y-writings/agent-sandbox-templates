@@ -30,6 +30,7 @@ type fakeSBX struct {
 	balanced, uninitialized     bool
 	directInspect, simulateVM   bool
 	gatewayConfigured           bool
+	gatewayTools                string
 	inspectRepo                 string
 	blocked                     []policyLogEntry
 }
@@ -119,6 +120,11 @@ func (s *fakeSBX) run(ctx context.Context, stdin io.Reader, out, stderr io.Write
 		}
 	case "inspect":
 		view := map[string]any{"workspace": s.inspectRepo, "cpus": 2, "memory": "2g", "auth_mode": "none"}
+		view["mcp_gateway"] = s.gatewayConfigured
+		if s.gatewayConfigured {
+			view["mcp_mode"] = "static"
+			view["mcp_servers"] = []string{}
+		}
 		if !s.directInspect {
 			view["source_repo_dir"] = s.inspectRepo
 		}
@@ -199,6 +205,13 @@ func (s *fakeSBX) guest(ctx context.Context, out, stderr io.Writer, guest string
 		return runCommand(ctx, nil, out, stderr, "git", append([]string{"-C", guest}, args[3:]...)...)
 	case "node":
 		if args[1] == credentialsInGuest {
+			if args[2] == "--mcp-tools" {
+				fmt.Fprintln(out, s.gatewayTools)
+				return nil
+			}
+			if args[2] != s.inspectRepo {
+				return errors.New("credential probe did not receive verification workspace")
+			}
 			mcp := "reference-absent"
 			if s.gatewayConfigured {
 				mcp = "guest-env-set-route-unverified"
@@ -722,19 +735,37 @@ func TestVerifyStampAndSandboxCleanup(t *testing.T) {
 	}
 }
 
-func TestVerifyConfiguredGatewayFails(t *testing.T) {
-	a, fake, out := newTestApp(t)
-	t.Chdir(t.TempDir())
-	port := lmPort(t)
-	putConfig(t, a, port)
-	putVerified(t, a, port)
-	fake.simulateVM = true
-	fake.gatewayConfigured = true
-	requireError(t, a.execute([]string{"verify"}), "verify failed")
-	if !strings.Contains(out.String(), "[FAIL] MCP sentinel and gateway (guest-env-set-route-unverified)") {
-		t.Fatal("missing gateway diagnostic")
-	}
-	if !missingFile(filepath.Join(a.home, "verified.stamp")) || len(fake.sandboxes) != 0 {
-		t.Fatal("failed gateway verification retained a stamp or sandbox")
+func TestVerifyConfiguredGateway(t *testing.T) {
+	for _, tc := range []struct {
+		name, reply, diagnostic string
+		passes                  bool
+	}{
+		{"empty", "gateway-static-no-exposed-capabilities", "[PASS] MCP sentinel and gateway (gateway-static-no-exposed-capabilities)", true},
+		{"built-in tools", "gateway-tools-present", "[FAIL] MCP sentinel and gateway (gateway-tools-present)", false},
+		{"missing", "", "[FAIL] MCP sentinel and gateway (gateway-static-empty-tools-unverified)", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, fake, out := newTestApp(t)
+			t.Chdir(t.TempDir())
+			port := lmPort(t)
+			putConfig(t, a, port)
+			putVerified(t, a, port)
+			fake.simulateVM = true
+			fake.gatewayConfigured = true
+			fake.gatewayTools = tc.reply
+			err := a.execute([]string{"verify"})
+			if tc.passes && err != nil {
+				t.Fatal(err)
+			}
+			if !tc.passes {
+				requireError(t, err, "verify failed")
+			}
+			if !strings.Contains(out.String(), tc.diagnostic) {
+				t.Fatal("missing gateway diagnostic")
+			}
+			if missingFile(filepath.Join(a.home, "verified.stamp")) == tc.passes || len(fake.sandboxes) != 0 {
+				t.Fatal("unexpected verification stamp or sandbox state")
+			}
+		})
 	}
 }

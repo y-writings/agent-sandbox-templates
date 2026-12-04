@@ -1,6 +1,7 @@
 package pisbx
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -264,7 +265,7 @@ func (v *verification) checkCredentials() {
 	defer cancel()
 	probe := *a
 	probe.ctx = ctx
-	raw, err := probe.sbxOutput("exec", v.name, "--", "node", credentialsInGuest)
+	raw, err := probe.sbxOutput("exec", v.name, "--", "node", credentialsInGuest, v.repo)
 	var report struct {
 		Offline                             bool
 		SSH, GitHub, MCP, Git, Other, Files string
@@ -272,8 +273,9 @@ func (v *verification) checkCredentials() {
 	if err != nil || json.Unmarshal(raw, &report) != nil {
 		v.check(false, "could not read the guest credential probe result")
 	} else {
-		if report.MCP == "guest-env-set-route-unverified" {
-			report.MCP = v.checkMCPInventory()
+		switch report.MCP {
+		case "absent", "empty", "placeholder", "reference-absent", "reference-empty", "guest-env-set-route-unverified":
+			report.MCP = v.checkMCPGateway(report.MCP == "guest-env-set-route-unverified")
 		}
 		v.check(report.Offline, "PI_OFFLINE=1 inside the sandbox")
 		for _, check := range []struct {
@@ -282,8 +284,9 @@ func (v *verification) checkCredentials() {
 		}{
 			{"SSH agent socket", report.SSH, []string{"absent", "empty", "invalid"}, []string{"reachable"}},
 			{"GH_TOKEN", report.GitHub, []string{"absent-or-empty", "placeholder"}, []string{"unexpected"}},
-			{"MCP sentinel and gateway", report.MCP, []string{"absent", "empty", "placeholder", "reference-absent", "reference-empty"}, []string{
-				"guest-env-set-route-unverified", "reference-set", "gateway-dynamic", "gateway-servers-present", "gateway-static-empty-tools-unverified",
+			{"MCP sentinel and gateway", report.MCP, []string{"gateway-disabled", "gateway-static-no-exposed-capabilities"}, []string{
+				"guest-env-set-route-unverified", "reference-set", "gateway-environment-mismatch", "gateway-dynamic", "gateway-servers-present",
+				"gateway-static-empty-tools-unverified", "gateway-tools-present", "gateway-capabilities-present",
 			}},
 			{"indexed Git configuration", report.Git, []string{"absent", "ignore-only"}, []string{
 				"parameters-present", "indexed-malformed", "indexed-credential", "indexed-auth-header", "indexed-include", "indexed-unrecognized",
@@ -305,44 +308,83 @@ func (v *verification) checkCredentials() {
 	v.check(err == nil && !strings.Contains(strings.ToLower(string(raw)), "skills"), "no skills mount inside the sandbox")
 }
 
-func (v *verification) checkMCPInventory() string {
+func (v *verification) checkMCPGateway(configured bool) string {
 	ctx, cancel := context.WithTimeout(v.a.ctx, 5*time.Second)
 	defer cancel()
 	audit := *v.a
 	audit.ctx = ctx
-	raw, err := audit.sbxOutput("inspect", v.name)
+	raw, err := audit.sbxOutput("inspect", v.name, "--json")
 	if err != nil {
 		return "guest-env-set-route-unverified"
 	}
-	return mcpInventoryStatus(string(raw))
+	status := mcpInventoryStatus(raw, configured)
+	if status != "gateway-static-empty-tools-unverified" {
+		return status
+	}
+
+	ctx, stop := context.WithTimeout(v.a.ctx, 10*time.Second)
+	defer stop()
+	audit.ctx = ctx
+	raw, err = audit.sbxOutput("exec", v.name, "--", "node", credentialsInGuest, "--mcp-tools")
+	if err == nil {
+		switch got := strings.TrimSpace(string(raw)); got {
+		case "gateway-static-no-exposed-capabilities", "gateway-tools-present", "gateway-capabilities-present":
+			return got
+		}
+	}
+	return status
 }
 
-func mcpInventoryStatus(raw string) string {
-	fields := make(map[string]string)
-	for _, line := range strings.Split(raw, "\n") {
-		key, value, ok := strings.Cut(strings.TrimSpace(line), ":")
-		if !ok || key != "MCP mode" && key != "MCP servers" {
-			continue
-		}
-		if _, exists := fields[key]; exists {
-			return "guest-env-set-route-unverified"
-		}
-		fields[key] = strings.TrimSpace(value)
+func mcpInventoryStatus(raw []byte, configured bool) string {
+	const unknown = "guest-env-set-route-unverified"
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	if !json.Valid(raw) {
+		return unknown
 	}
-	if fields["MCP mode"] == "dynamic" {
+	if token, _ := decoder.Token(); token != json.Delim('{') {
+		return unknown
+	}
+	fields := make(map[string]json.RawMessage, 3)
+	for decoder.More() {
+		key, _ := decoder.Token()
+		var value json.RawMessage
+		_ = decoder.Decode(&value)
+		field := strings.ToLower(key.(string))
+		switch field {
+		case "mcp_gateway", "mcp_mode", "mcp_servers":
+			if _, exists := fields[field]; exists || key != field {
+				return unknown
+			}
+			fields[field] = value
+		}
+	}
+	gateway := string(fields["mcp_gateway"])
+	mode := string(fields["mcp_mode"])
+	rawServers := fields["mcp_servers"]
+	var servers []string
+	if len(rawServers) > 0 && json.Unmarshal(rawServers, &servers) != nil {
+		return unknown
+	}
+	if gateway != "true" && gateway != "false" {
+		return unknown
+	}
+	if (gateway == "true") != configured {
+		return "gateway-environment-mismatch"
+	}
+	if mode == `"dynamic"` {
 		return "gateway-dynamic"
 	}
-	switch fields["MCP servers"] {
-	case "", "-":
-	case "none":
-		if fields["MCP mode"] == "static" {
-			// The registered server list does not cover built-in gateway tools.
-			return "gateway-static-empty-tools-unverified"
-		}
-	default:
+	if len(servers) > 0 {
 		return "gateway-servers-present"
 	}
-	return "guest-env-set-route-unverified"
+	if gateway == "false" && (mode == "" || mode == "null" || mode == `"static"`) {
+		return "gateway-disabled"
+	}
+	if mode == `"static"` && servers != nil {
+		// The registered server list does not cover built-in gateway tools.
+		return "gateway-static-empty-tools-unverified"
+	}
+	return unknown
 }
 
 func (v *verification) checkGit() error {
