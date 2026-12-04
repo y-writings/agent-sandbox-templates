@@ -123,17 +123,20 @@ an MCP session and requests `tools/list`. A complete empty tool list and no
 other host-facing MCP capabilities produce
 `gateway-static-no-exposed-capabilities`. Exposed tools, including
 [built-in gateway tools](https://docs.docker.com/ai/sandboxes/mcp-gateway/#built-in-gateway-tools),
-cause verification to fail. Missing, partial, conflicting or unauthorized
-responses also cause verification to fail. The diagnostic omits endpoints,
-server and tool names, session IDs and token values.
+cause verification to fail. On macOS with sbx v0.55.0, an empty static set
+still exposes `code-mode` and `mcp-exec`. A sandbox-scoped network deny
+leaves that gateway reachable. Missing, partial, conflicting or unauthorized
+responses also fail verification. The diagnostic omits endpoints, server and
+tool names, session IDs and token values.
 
 For Git, the verifier inspects files with Git's include traversal disabled. The
 workspace ignore configuration can be a direct `core.excludesfile` entry or a
 single explicit include of `$HOME/.gitconfig_workdir` whose only entry points to
 `$HOME/.gitignore_workdir`. The root may also set `$HOME/.gitignore_global` as
 its ignore file. An exact `includeIf.gitdir` for the current clone's `.git`
-can instead reference `$HOME/.gitconfig_global` or `$HOME/.gitconfig_workdir`
-with only `core.excludesfile` set to `$HOME/.gitignore_global`. Other
+can instead reference `$HOME/.gitconfig_workspace_ignore`,
+`$HOME/.gitconfig_global` or `$HOME/.gitconfig_workdir` with only
+`core.excludesfile` set to `$HOME/.gitignore_global`. Other
 conditions, deeper chains and unexpected files or keys fail verification.
 For additional investigation, record the failing
 category, indexed pair count and classified key sources. Omit raw keys,

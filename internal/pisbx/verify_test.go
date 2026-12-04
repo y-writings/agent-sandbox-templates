@@ -360,7 +360,8 @@ func TestGuestCloneScopedGitIgnore(t *testing.T) {
 	home := t.TempDir()
 	repo, otherRepo := t.TempDir(), t.TempDir()
 	scope := filepath.Join(home, ".gitconfig_ignore_scope")
-	target := filepath.Join(home, ".gitconfig_global")
+	target := filepath.Join(home, ".gitconfig_workspace_ignore")
+	legacyTarget := filepath.Join(home, ".gitconfig_global")
 	ignore := filepath.Join(home, ".gitignore_global")
 	ignoreOnly := fmt.Sprintf("[core]\n\texcludesFile = %q\n", ignore)
 	conditional := func(condition, file string) string {
@@ -385,8 +386,10 @@ func TestGuestCloneScopedGitIgnore(t *testing.T) {
 	}
 	exact := conditional("gitdir:"+gitDir, target)
 	putFile(t, ignore, "ignored.txt\n")
+	putFile(t, legacyTarget, ignoreOnly)
 	for _, tc := range []struct{ name, root, nested, want string }{
-		{"exact clone", exact, ignoreOnly, "ignore-only"},
+		{"sbx v0.55 workspace ignore", exact, ignoreOnly, "ignore-only"},
+		{"legacy global ignore", conditional("gitdir:"+gitDir, legacyTarget), "", "ignore-only"},
 		{"other clone", conditional("gitdir:"+filepath.Join(otherRepo, ".git"), target), ignoreOnly, "include-conditional"},
 		{"alias condition", conditional("gitdir:"+filepath.Join(repoAlias, ".git"), target), ignoreOnly, "include-conditional"},
 		{"wildcard", conditional("gitdir:"+repo+"/*", target), ignoreOnly, "include-conditional"},
@@ -470,7 +473,8 @@ func TestGuestMCPToolInventory(t *testing.T) {
 		{name: "empty JSON", list: `{"tools":[]}`, want: "gateway-static-no-exposed-capabilities"},
 		{name: "empty SSE", list: `{"tools":[]}`, want: "gateway-static-no-exposed-capabilities", sse: true},
 		{name: "built-in tool", list: `{"tools":[{"name":"private-fixture"}]}`, want: "gateway-tools-present"},
-		{name: "resource capability", want: "gateway-capabilities-present", resources: true},
+		{name: "built-in tool and resource capability", list: `{"tools":[{"name":"private-fixture"}]}`, want: "gateway-tools-present", resources: true},
+		{name: "resource capability", list: `{"tools":[]}`, want: "gateway-capabilities-present", resources: true},
 		{name: "partial list", list: `{"tools":[],"nextCursor":"private-fixture"}`, want: unverified},
 		{name: "missing list", list: `{}`, want: unverified},
 		{name: "non-list", list: `{"tools":null}`, want: unverified},
@@ -499,7 +503,7 @@ func TestGuestMCPToolInventory(t *testing.T) {
 					result = fmt.Sprintf(`{"protocolVersion":"2025-06-18","capabilities":%s,"serverInfo":{"name":"test","version":"1"}}`, capabilities)
 				} else {
 					if r.Header.Get("Mcp-Session-Id") != "private-fixture" ||
-						r.Header.Get("Mcp-Protocol-Version") != "2025-06-18" || tc.resources {
+						r.Header.Get("Mcp-Protocol-Version") != "2025-06-18" {
 						t.Error("unexpected post-initialize request")
 					}
 					switch req.Method {

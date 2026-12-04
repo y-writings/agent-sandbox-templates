@@ -87,7 +87,9 @@ function checkIgnoreConfig(env, scope, repo) {
   } else if (records.length === 1) {
     const gitDir = cloneGitDir(repo);
     if (gitDir) {
-      target = [global, workdir].find((file) => records[0] === `includeif.gitdir:${gitDir}.path\n${file}`);
+      const workspaceIgnore = path.join(home, ".gitconfig_workspace_ignore");
+      target = [workspaceIgnore, global, workdir]
+        .find((file) => records[0] === `includeif.gitdir:${gitDir}.path\n${file}`);
     }
     expectedIgnore = globalIgnore;
   }
@@ -231,11 +233,11 @@ async function checkMCPTools(env) {
     if (!["2025-11-25", "2025-06-18", "2025-03-26"].includes(info.protocolVersion) ||
         !isObject(info.capabilities) || !isObject(info.serverInfo) ||
         typeof info.serverInfo.name !== "string" || typeof info.serverInfo.version !== "string") return unverified;
-    if (Object.keys(info.capabilities).some((name) => !["tools", "logging"].includes(name))) {
-      return "gateway-capabilities-present";
-    }
+    const extraCapabilities = Object.keys(info.capabilities).some((name) => !["tools", "logging"].includes(name));
     if (!isObject(info.capabilities.tools) ||
-        "logging" in info.capabilities && !isObject(info.capabilities.logging)) return unverified;
+        "logging" in info.capabilities && !isObject(info.capabilities.logging)) {
+      return extraCapabilities ? "gateway-capabilities-present" : unverified;
+    }
     headers["mcp-protocol-version"] = info.protocolVersion;
     const session = initialize.headers.get("mcp-session-id");
     if (session !== null) {
@@ -249,7 +251,7 @@ async function checkMCPTools(env) {
     if (!Array.isArray(list.tools)) return unverified;
     if (list.tools.length) return "gateway-tools-present";
     if ("nextCursor" in list) return unverified;
-    return "gateway-static-no-exposed-capabilities";
+    return extraCapabilities ? "gateway-capabilities-present" : "gateway-static-no-exposed-capabilities";
   } catch {
     return unverified;
   }
