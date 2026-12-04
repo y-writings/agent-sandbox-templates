@@ -445,7 +445,7 @@ func TestMCPInventoryStatus(t *testing.T) {
 		{"disabled", `{"mcp_gateway":false}`, "gateway-disabled", false},
 		{"disabled but configured", `{"mcp_gateway":false}`, "gateway-environment-mismatch", true},
 		{"enabled but unconfigured", `{"mcp_gateway":true,"mcp_mode":"static","mcp_servers":[]}`, "gateway-environment-mismatch", false},
-		{"empty static", `{"mcp_gateway":true,"mcp_mode":"static","mcp_servers":[]}`, "gateway-static-empty-tools-unverified", true},
+		{"empty static", `{"mcp_gateway":true,"mcp_mode":"static","mcp_servers":[]}`, "gateway-static-empty", true},
 		{"dynamic", `{"mcp_gateway":true,"mcp_mode":"dynamic","mcp_servers":[]}`, "gateway-dynamic", true},
 		{"attached", `{"mcp_gateway":true,"mcp_mode":"static","mcp_servers":["private-fixture"]}`, "gateway-servers-present", true},
 		{"missing gateway field", `{"mcp_mode":"static","mcp_servers":[]}`, "guest-env-set-route-unverified", true},
@@ -463,80 +463,64 @@ func TestMCPInventoryStatus(t *testing.T) {
 	}
 }
 
-func TestGuestMCPToolInventory(t *testing.T) {
-	node, script := copyGuestScript(t, filepath.Base(credentialsInGuest))
-	const unverified = "gateway-static-empty-tools-unverified"
-	for _, tc := range []struct {
-		name, list, want string
-		sse, resources   bool
-	}{
-		{name: "empty JSON", list: `{"tools":[]}`, want: "gateway-static-no-exposed-capabilities"},
-		{name: "empty SSE", list: `{"tools":[]}`, want: "gateway-static-no-exposed-capabilities", sse: true},
-		{name: "built-in tool", list: `{"tools":[{"name":"private-fixture"}]}`, want: "gateway-tools-present"},
-		{name: "built-in tool and resource capability", list: `{"tools":[{"name":"private-fixture"}]}`, want: "gateway-tools-present", resources: true},
-		{name: "resource capability", list: `{"tools":[]}`, want: "gateway-capabilities-present", resources: true},
-		{name: "partial list", list: `{"tools":[],"nextCursor":"private-fixture"}`, want: unverified},
-		{name: "missing list", list: `{}`, want: unverified},
-		{name: "non-list", list: `{"tools":null}`, want: unverified},
-		{name: "ambiguous list", list: `{"tools":[{"name":"private-fixture"}],"to\u006fls":[]}`, want: unverified},
-		{name: "denied request", want: unverified},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				var req struct {
-					Method string
-					ID     int
-				}
-				if r.Method != http.MethodPost || r.Header.Get("Authorization") != "Bearer proxy-managed" ||
-					json.NewDecoder(r.Body).Decode(&req) != nil {
-					t.Error("unexpected MCP request")
-					w.WriteHeader(http.StatusBadRequest)
-					return
-				}
-				result := tc.list
-				if req.Method == "initialize" {
-					w.Header().Set("Mcp-Session-Id", "private-fixture")
-					capabilities := `{"tools":{}}`
-					if tc.resources {
-						capabilities = `{"tools":{},"resources":{}}`
-					}
-					result = fmt.Sprintf(`{"protocolVersion":"2025-06-18","capabilities":%s,"serverInfo":{"name":"test","version":"1"}}`, capabilities)
-				} else {
-					if r.Header.Get("Mcp-Session-Id") != "private-fixture" ||
-						r.Header.Get("Mcp-Protocol-Version") != "2025-06-18" {
-						t.Error("unexpected post-initialize request")
-					}
-					switch req.Method {
-					case "notifications/initialized":
-						w.WriteHeader(http.StatusAccepted)
-						return
-					case "tools/list":
-						if tc.list == "" {
-							w.WriteHeader(http.StatusForbidden)
-							return
-						}
-					default:
-						t.Errorf("unexpected MCP method %q", req.Method)
-						w.WriteHeader(http.StatusBadRequest)
-						return
-					}
-				}
-				reply := fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"result":%s}`, req.ID, result)
-				if tc.sse {
-					w.Header().Set("Content-Type", "text/event-stream")
-					fmt.Fprintf(w, ": keepalive\r\n\r\nevent: message\r\ndata: %s\r\n\r\n", reply)
-				} else {
-					w.Header().Set("Content-Type", "application/json")
-					fmt.Fprintln(w, reply)
-				}
-			}))
-			t.Cleanup(server.Close)
-			cmd := exec.Command(node, script, "--mcp-tools")
-			cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "MCP_GATEWAY_URL=" + server.URL, "MCP_SENTINEL_TOKEN_NAME=proxy-managed"}
-			output, err := cmd.CombinedOutput()
-			if err != nil || strings.TrimSpace(string(output)) != tc.want {
-				t.Fatalf("guest MCP classification did not match %q (%v)", tc.want, err)
-			}
-		})
+func TestSessionRelayOnlyForwardsInference(t *testing.T) {
+	node, script := copyGuestScript(t, "pi-sbx-session.js")
+	const test = `
+const assert = require("node:assert/strict");
+const http = require("node:http");
+const { relay } = require(process.argv[1]);
+
+async function main() {
+  const outbound = [];
+  const upstream = http.createServer((req, res) => {
+    req.resume();
+    req.once("end", () => {
+      outbound.push([req.method, req.url, req.headers.host, req.headers.authorization]);
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.write("data: first\n\n");
+      res.end("data: [DONE]\n\n");
+    });
+  });
+  await new Promise((resolve) => upstream.listen(0, "127.0.0.1", resolve));
+  const request = http.request;
+  http.request = (options, reply) => {
+    assert.equal(options.hostname, "host.docker.internal");
+    assert.equal(options.port, upstream.address().port);
+    return request({ ...options, hostname: "127.0.0.1",
+      headers: { ...options.headers, host: options.hostname } }, reply);
+  };
+  const server = relay(upstream.address().port);
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const base = "http://127.0.0.1:" + server.address().port;
+  const check = async (method, path, status) => {
+    const reply = await fetch(base + path, {
+      method, headers: { authorization: "Bearer fixture" }, signal: AbortSignal.timeout(2000),
+    });
+    assert.equal(reply.status, status);
+    return reply.text();
+  };
+  try {
+    await check("GET", "/v1/models", 200);
+    await check("HEAD", "/v1/models", 200);
+    assert.equal(await check("POST", "/v1/chat/completions", 200), "data: first\n\ndata: [DONE]\n\n");
+    for (const [method, path] of [
+      ["POST", "/v1/models"], ["GET", "/v1/chat/completions"], ["POST", "/mcp"],
+      ["POST", "/api/v1/models/download"], ["GET", "/v1/models?foo=bar"], ["GET", "/v1/Models"],
+    ]) await check(method, path, 403);
+    assert.deepEqual(outbound, [
+      ["GET", "/v1/models", "host.docker.internal", undefined],
+      ["HEAD", "/v1/models", "host.docker.internal", undefined],
+      ["POST", "/v1/chat/completions", "host.docker.internal", undefined],
+    ]);
+  } finally {
+    server.close();
+    upstream.close();
+  }
+}
+main().catch((error) => { console.error(error); process.exitCode = 1; });
+`
+	cmd := exec.Command(node, "-e", test, script)
+	if raw, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("relay test: %v\n%s", err, raw)
 	}
 }

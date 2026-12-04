@@ -72,6 +72,8 @@ Until `pi-sbx setup` succeeds, every other command exits and asks you to run
 - `pi-sbx attach NAME` — Reuses an existing clone-mode sandbox created by
   `pi-sbx` after re-checking the saved checkout and policy. Run it from any
   directory. Refuses sandboxes created for a different `lmstudio_port`.
+  For a sandbox created before isolated sessions were introduced, collect its
+  commits and create a fresh sandbox.
 - `pi-sbx collect NAME` — Runs `git fetch` from `sandbox-<name>` only (never
   merges, checks out, cherry-picks, or pushes), then prints commits, diff stat,
   and paths that can execute on the host (such as `package.json`, `.github/`,
@@ -109,6 +111,11 @@ daemon, which drops active proxy connections in other sandboxes.
 | `feature.udp-egress` | stays off | Outbound UDP remains blocked. |
 
 `sandbox.fuse` and `kit.allowedSources` are left unchanged.
+
+Pi and its subprocesses run in a Linux network namespace with loopback access
+to the LM Studio relay. The pinned guest image provides Bubblewrap. Direct
+network connections and privilege elevation with `sudo` are unavailable
+inside the session. The host port continues to come from `lmstudio_port`.
 
 The `deny-all` preset is also global: it removes the balanced baseline (GitHub,
 package registries, model APIs) for every sandbox on the machine. The LM Studio

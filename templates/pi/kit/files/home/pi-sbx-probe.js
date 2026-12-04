@@ -74,8 +74,10 @@ if (method === "DNS") {
       const code = err?.cause?.code ?? err?.code;
       if (err?.name === "TimeoutError" || ["ETIMEDOUT", "UND_ERR_CONNECT_TIMEOUT", "UND_ERR_HEADERS_TIMEOUT", "UND_ERR_BODY_TIMEOUT"].includes(code)) {
         finish("error=timeout", 0);
-      } else if (code === "ENOTFOUND") {
+      } else if (["ENOTFOUND", "EAI_AGAIN"].includes(code)) {
         finish("error=dns", 0);
+      } else if (["ENETUNREACH", "EHOSTUNREACH"].includes(code)) {
+        finish("error=no-route", 0);
       } else if (failedProxyTunnel(err?.cause)) {
         finish("error=proxy-tunnel", 0);
       } else if (["ECONNRESET", "ECONNREFUSED", "EPIPE", "UND_ERR_SOCKET"].includes(code)) {

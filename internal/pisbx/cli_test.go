@@ -30,7 +30,8 @@ type fakeSBX struct {
 	balanced, uninitialized     bool
 	directInspect, simulateVM   bool
 	gatewayConfigured           bool
-	gatewayTools                string
+	gatewayServers              []string
+	sessionReachable            bool
 	inspectRepo                 string
 	blocked                     []policyLogEntry
 }
@@ -124,6 +125,9 @@ func (s *fakeSBX) run(ctx context.Context, stdin io.Reader, out, stderr io.Write
 		if s.gatewayConfigured {
 			view["mcp_mode"] = "static"
 			view["mcp_servers"] = []string{}
+			if s.gatewayServers != nil {
+				view["mcp_servers"] = s.gatewayServers
+			}
 		}
 		if !s.directInspect {
 			view["source_repo_dir"] = s.inspectRepo
@@ -191,6 +195,29 @@ func (s *fakeSBX) policy(out, stderr io.Writer, args []string) error {
 }
 
 func (s *fakeSBX) guest(ctx context.Context, out, stderr io.Writer, guest string, args []string) error {
+	if args[0] == "/usr/bin/node" && args[1] == sessionInGuest {
+		if args[3] != s.inspectRepo {
+			return errors.New("session launcher did not receive verification workspace")
+		}
+		if args[4] == "/usr/bin/node" && args[5] == probeInGuest {
+			switch args[7] {
+			case "http://1.1.1.1:443/":
+				fmt.Fprintln(out, "error=no-route")
+				return nil
+			case "http://mcp-gateway.docker.internal/mcp":
+				if s.sessionReachable {
+					fmt.Fprintln(out, "status=200")
+				} else {
+					fmt.Fprintln(out, "error=dns")
+				}
+				return nil
+			case "http://127.0.0.1:1234/mcp":
+				fmt.Fprintln(out, "status=403\nDenied by pi-sbx LM Studio relay")
+				return nil
+			}
+		}
+		args = args[4:]
+	}
 	switch args[0] {
 	case "git":
 		if args[3] == "status" {
@@ -203,12 +230,8 @@ func (s *fakeSBX) guest(ctx context.Context, out, stderr io.Writer, guest string
 			return nil
 		}
 		return runCommand(ctx, nil, out, stderr, "git", append([]string{"-C", guest}, args[3:]...)...)
-	case "node":
+	case "node", "/usr/bin/node":
 		if args[1] == credentialsInGuest {
-			if args[2] == "--mcp-tools" {
-				fmt.Fprintln(out, s.gatewayTools)
-				return nil
-			}
 			if args[2] != s.inspectRepo {
 				return errors.New("credential probe did not receive verification workspace")
 			}
@@ -428,7 +451,7 @@ func TestBuildAndRunFailClosed(t *testing.T) {
 	kit := filepath.Join(a.home, "kit")
 	path := filepath.Join(kit, agentDir, "models.json")
 	raw, err := os.ReadFile(path)
-	if err != nil || !json.Valid(raw) || !bytes.Contains(raw, []byte("http://host.docker.internal:1234/v1")) ||
+	if err != nil || !json.Valid(raw) || !bytes.Contains(raw, []byte("http://127.0.0.1:1234/v1")) ||
 		!bytes.Contains(raw, []byte(`"id": "test-model"`)) || !bytes.Contains(raw, []byte(`"contextWindow": 8192`)) {
 		t.Fatalf("rendered models.json: %s (%v)", raw, err)
 	}
@@ -512,7 +535,7 @@ func TestBuildAndRunFailClosed(t *testing.T) {
 	if err := a.execute([]string{"attach", "test-run"}); err != nil {
 		t.Fatalf("attach: %v\n%s", err, out)
 	}
-	if !slices.Equal(fake.calls[len(fake.calls)-1], []string{"--no-input", "exec", "-it", "test-run", "--", "pi"}) {
+	if !slices.Equal(fake.calls[len(fake.calls)-1], []string{"--no-input", "exec", "-it", "test-run", "--", "/usr/bin/node", sessionInGuest, "1234", repo, "pi"}) {
 		t.Fatalf("failed to start pi through sbx: %v", fake.calls)
 	}
 }
@@ -570,6 +593,8 @@ func TestAttachChecksSavedAndLiveCloneModeAndPort(t *testing.T) {
 	putFile(t, path, "mode=direct\nrepo="+repo+"\nport=5678\n")
 	requireError(t, a.execute([]string{"attach", "old-port"}), "invalid clone-mode record")
 	putFile(t, path, "mode=clone\nrepo="+repo+"\nport=5678\n")
+	requireError(t, a.execute([]string{"attach", "old-port"}), "predates isolated pi sessions")
+	putFile(t, path, "mode=clone\nrepo="+repo+"\nport=5678\nsession=loopback\n")
 	fake.inspectRepo = repo
 	fake.directInspect = true
 	requireError(t, a.execute([]string{"attach", "old-port"}), "does not report clone mode")
@@ -737,12 +762,14 @@ func TestVerifyStampAndSandboxCleanup(t *testing.T) {
 
 func TestVerifyConfiguredGateway(t *testing.T) {
 	for _, tc := range []struct {
-		name, reply, diagnostic string
-		passes                  bool
+		name, diagnostic string
+		servers          []string
+		reachable        bool
+		passes           bool
 	}{
-		{"empty", "gateway-static-no-exposed-capabilities", "[PASS] MCP sentinel and gateway (gateway-static-no-exposed-capabilities)", true},
-		{"built-in tools", "gateway-tools-present", "[FAIL] MCP sentinel and gateway (gateway-tools-present)", false},
-		{"missing", "", "[FAIL] MCP sentinel and gateway (gateway-static-empty-tools-unverified)", false},
+		{name: "empty and unreachable", diagnostic: "[PASS] MCP sentinel and gateway configuration (gateway-static-empty)", passes: true},
+		{name: "reachable", reachable: true, diagnostic: "[FAIL] Docker MCP gateway is unreachable"},
+		{name: "attached server", servers: []string{"fixture"}, diagnostic: "[FAIL] MCP sentinel and gateway configuration (gateway-servers-present)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a, fake, out := newTestApp(t)
@@ -752,7 +779,8 @@ func TestVerifyConfiguredGateway(t *testing.T) {
 			putVerified(t, a, port)
 			fake.simulateVM = true
 			fake.gatewayConfigured = true
-			fake.gatewayTools = tc.reply
+			fake.gatewayServers = tc.servers
+			fake.sessionReachable = tc.reachable
 			err := a.execute([]string{"verify"})
 			if tc.passes && err != nil {
 				t.Fatal(err)

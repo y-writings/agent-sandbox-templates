@@ -284,9 +284,8 @@ func (v *verification) checkCredentials() {
 		}{
 			{"SSH agent socket", report.SSH, []string{"absent", "empty", "invalid"}, []string{"reachable"}},
 			{"GH_TOKEN", report.GitHub, []string{"absent-or-empty", "placeholder"}, []string{"unexpected"}},
-			{"MCP sentinel and gateway", report.MCP, []string{"gateway-disabled", "gateway-static-no-exposed-capabilities"}, []string{
+			{"MCP sentinel and gateway configuration", report.MCP, []string{"gateway-disabled", "gateway-static-empty"}, []string{
 				"guest-env-set-route-unverified", "reference-set", "gateway-environment-mismatch", "gateway-dynamic", "gateway-servers-present",
-				"gateway-static-empty-tools-unverified", "gateway-tools-present", "gateway-capabilities-present",
 			}},
 			{"indexed Git configuration", report.Git, []string{"absent", "ignore-only"}, []string{
 				"parameters-present", "indexed-malformed", "indexed-credential", "indexed-auth-header", "indexed-include", "indexed-unrecognized",
@@ -317,22 +316,7 @@ func (v *verification) checkMCPGateway(configured bool) string {
 	if err != nil {
 		return "guest-env-set-route-unverified"
 	}
-	status := mcpInventoryStatus(raw, configured)
-	if status != "gateway-static-empty-tools-unverified" {
-		return status
-	}
-
-	ctx, stop := context.WithTimeout(v.a.ctx, 10*time.Second)
-	defer stop()
-	audit.ctx = ctx
-	raw, err = audit.sbxOutput("exec", v.name, "--", "node", credentialsInGuest, "--mcp-tools")
-	if err == nil {
-		switch got := strings.TrimSpace(string(raw)); got {
-		case "gateway-static-no-exposed-capabilities", "gateway-tools-present", "gateway-capabilities-present":
-			return got
-		}
-	}
-	return status
+	return mcpInventoryStatus(raw, configured)
 }
 
 func mcpInventoryStatus(raw []byte, configured bool) string {
@@ -381,8 +365,9 @@ func mcpInventoryStatus(raw []byte, configured bool) string {
 		return "gateway-disabled"
 	}
 	if mode == `"static"` && servers != nil {
-		// The registered server list does not cover built-in gateway tools.
-		return "gateway-static-empty-tools-unverified"
+		// The agent runs in a separate network namespace. Its reachability
+		// check covers the built-ins that the registered server list omits.
+		return "gateway-static-empty"
 	}
 	return unknown
 }
@@ -390,11 +375,10 @@ func mcpInventoryStatus(raw []byte, configured bool) string {
 func (v *verification) checkGit() error {
 	a := v.a
 	a.say("git collect and removal")
-	if _, err := v.guestShell(`cd "$1" &&
-git checkout -q -b verify/inside &&
+	if _, err := v.guest(sessionArgs(v.cfg.port, v.repo, "sh", "-c", `git checkout -q -b verify/inside &&
 printf 'inside\n' > inside.txt &&
 git add inside.txt &&
-git -c user.name=pi-sbx -c user.email=pi-sbx@localhost commit -qm inside`, v.repo); err != nil {
+git -c user.name=pi-sbx -c user.email=pi-sbx@localhost commit -qm inside`)...); err != nil {
 		return err
 	}
 	tip, err := v.guestTip()
@@ -402,7 +386,7 @@ git -c user.name=pi-sbx -c user.email=pi-sbx@localhost commit -qm inside`, v.rep
 		return err
 	}
 	v.check(missingFile(filepath.Join(v.repo, "inside.txt")) && v.onHostBranch(),
-		"commit inside the sandbox left the host worktree and branch unchanged")
+		"commit inside the isolated session left the host worktree and branch unchanged")
 	remote := "sandbox-" + v.name
 	if err := a.git(v.repo, "fetch", remote); err != nil {
 		return err

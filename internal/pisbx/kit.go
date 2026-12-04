@@ -20,13 +20,18 @@ const (
 	agentDir           = "files/home/.pi/agent"
 	probeInGuest       = "/home/agent/pi-sbx-probe.js"
 	credentialsInGuest = "/home/agent/pi-sbx-credentials.js"
+	sessionInGuest     = "/usr/local/lib/pi-sbx/session.js"
 )
 
 var (
 	pinnedImage = regexp.MustCompile(`docker\.io/sbx/pi-image@sha256:[0-9a-f]{64}`)
 	kitGrants   = regexp.MustCompile(`(?m)^(permissions|credentials):`)
-	placeholder = regexp.MustCompile(`__(MODEL_ID|PORT|CONTEXT_WINDOW|MAX_TOKENS)__`)
+	placeholder = regexp.MustCompile(`__(MODEL_ID|CONTEXT_WINDOW|MAX_TOKENS)__`)
 )
+
+func sessionArgs(port, repo string, command ...string) []string {
+	return append([]string{"/usr/bin/node", sessionInGuest, port, repo}, command...)
+}
 
 func renderKit(cfg config, digest string) (map[string][]byte, error) {
 	spec, err := assets.Pi.ReadFile(kitSource + "/spec.yaml")
@@ -52,7 +57,6 @@ func renderKit(cfg config, digest string) (map[string][]byte, error) {
 	}
 	render := strings.NewReplacer(
 		"__MODEL_ID__", cfg.model,
-		"__PORT__", cfg.port,
 		"__CONTEXT_WINDOW__", strconv.Itoa(cfg.contextWindow),
 		"__MAX_TOKENS__", strconv.Itoa(cfg.maxTokens),
 	)
