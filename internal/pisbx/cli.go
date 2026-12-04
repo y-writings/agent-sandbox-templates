@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -22,7 +23,9 @@ const help = `pi-sbx — run pi inside Docker Sandboxes, talking only to host LM
   pi-sbx run [--name NAME]    fresh sandbox, then pi
   pi-sbx attach NAME
   pi-sbx ls
-  pi-sbx collect NAME
+  pi-sbx collect NAME [--base REF] [--since SHA] [--patch]
+  pi-sbx sync NAME --from HOST_BRANCH
+  pi-sbx import NAME --sha SHA --into HOST_BRANCH
   pi-sbx stop NAME
   pi-sbx rm NAME [--preserve | --discard]
   pi-sbx update
@@ -65,7 +68,7 @@ func (a *app) execute(args []string) error {
 		return nil
 	}
 	switch command {
-	case "setup", "build", "verify", "run", "attach", "collect", "ls", "stop", "rm", "update":
+	case "setup", "build", "verify", "run", "attach", "collect", "sync", "import", "ls", "stop", "rm", "update":
 	default:
 		return fmt.Errorf("unknown command: %s (try: pi-sbx help)", command)
 	}
@@ -127,15 +130,14 @@ func (a *app) execute(args []string) error {
 		defer session.Close()
 		a.say("starting pi in %s", name)
 		return a.sbx(append([]string{"exec", "-it", name, "--"}, sessionArgs(record["port"], record["repo"], "pi")...)...)
-	case "stop", "collect":
+	case "collect", "sync", "import":
+		return a.reviewCommand(command, args)
+	case "stop":
 		name, err := oneName(command, args)
 		if err != nil {
 			return err
 		}
 		return a.withLock(func() error {
-			if command == "collect" {
-				return a.collect(name)
-			}
 			if err := a.sbx("stop", name); err != nil {
 				return err
 			}
@@ -173,6 +175,40 @@ func (a *app) execute(args []string) error {
 		}
 	}
 	panic("unhandled pi-sbx command")
+}
+
+func (a *app) reviewCommand(command string, args []string) error {
+	flags := flag.NewFlagSet(command, flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	var usage, from, into, sha string
+	var review collectOptions
+	var action func(string) error
+	switch command {
+	case "collect":
+		usage = "[--base REF] [--since SHA] [--patch]"
+		flags.StringVar(&review.base, "base", "HEAD", "")
+		flags.StringVar(&review.since, "since", "", "")
+		flags.BoolVar(&review.patch, "patch", false, "")
+		action = func(name string) error { return a.collect(name, review) }
+	case "sync":
+		usage = "--from HOST_BRANCH"
+		flags.StringVar(&from, "from", "", "")
+		action = func(name string) error { return a.sync(name, from) }
+	case "import":
+		usage = "--sha SHA --into HOST_BRANCH"
+		flags.StringVar(&sha, "sha", "", "")
+		flags.StringVar(&into, "into", "", "")
+		action = func(name string) error { return a.importCommit(name, sha, into) }
+	}
+	if len(args) == 0 || flags.Parse(args[1:]) != nil || flags.NArg() != 0 ||
+		command == "sync" && from == "" || command == "import" && (sha == "" || into == "") {
+		return fmt.Errorf("usage: pi-sbx %s NAME %s", command, usage)
+	}
+	name, err := oneName(command, args[:1])
+	if err != nil {
+		return err
+	}
+	return a.withLock(func() error { return action(name) })
 }
 
 func stateHome() (string, error) {

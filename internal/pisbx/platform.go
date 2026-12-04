@@ -42,8 +42,8 @@ func (a *app) withLock(action func() error) error {
 	}
 }
 
-// Hold this lock for the lifetime of an interactive pi process. Safe removal
-// takes the same lock so it cannot race a commit made by that process.
+// Hold this lock for the lifetime of an interactive pi process. Operations
+// that need exclusive access to the sandbox also take this lock.
 func (a *app) lockSession(name string) (*os.File, error) {
 	file, err := os.OpenFile(filepath.Join(a.home, ".session-"+name), os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
@@ -52,7 +52,7 @@ func (a *app) lockSession(name string) (*os.File, error) {
 	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		file.Close()
 		if errors.Is(err, syscall.EWOULDBLOCK) {
-			return nil, fmt.Errorf("sandbox %s has an active pi session; exit it before safe removal", name)
+			return nil, fmt.Errorf("sandbox %s has an active pi session; exit the session first", name)
 		}
 		return nil, fmt.Errorf("lock sandbox %s session: %w", name, err)
 	}

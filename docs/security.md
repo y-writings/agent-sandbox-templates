@@ -36,9 +36,12 @@ approval` prompt:
 - **Fail-closed startup**: `pi` does not start if any policy check fails or any
   unexpected allow rule exists. A newly created sandbox that fails checks is
   immediately removed.
-- **Safe collection & removal**: `collect` never merges, checks out,
-  cherry-picks, or pushes. `rm` refuses to delete uncollected commits unless you
-  pass `--preserve` or `--discard`.
+- **Reviewed Git transfers**: `collect` fetches sandbox refs and displays
+  diffs with external diff drivers and text conversion disabled. `sync`
+  fetches from the existing read-only source mount, with local file transport,
+  and merges inside the isolated Pi session namespace. `import` updates a
+  local branch to the approved SHA while leaving the host checkout alone. `rm`
+  protects uncollected commits unless you pass `--preserve` or `--discard`.
 
 ### Not protected
 

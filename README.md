@@ -53,16 +53,20 @@ pi-sbx verify
 `verify` uses a temporary Git repository. `run` requires verification for the
 current `sbx` version, image digest, port, and policy.
 
-### 4. Run, collect, and clean up
+### 4. Run, review, and import
 
 Start `pi-sbx run` from the Git checkout you want to clone or from one of its
 subdirectories. `pi-sbx attach NAME` can run from any directory.
 
 ```bash
-pi-sbx run --name task-a      # create a fresh clone-mode sandbox and start pi
-pi-sbx collect task-a         # fetch commits and review diff (never merges)
-pi-sbx rm task-a --preserve   # save preserve/task-a/<branch> and remove sandbox
+pi-sbx run --name task-a
+pi-sbx collect task-a --base main --patch
+pi-sbx import task-a --sha REVIEWED_SHA --into pr/task-a
 ```
+
+Replace `REVIEWED_SHA` with the full SHA printed by `collect` after reviewing
+the patch. See [the review workflow](docs/usage.md#review-and-update-a-pull-request-branch)
+for revisions and host-side changes.
 
 ## Commands
 
@@ -74,7 +78,9 @@ pi-sbx rm task-a --preserve   # save preserve/task-a/<branch> and remove sandbox
 | `pi-sbx verify [--keep]` | Probe a throwaway VM and write `verified.stamp`. |
 | `pi-sbx [run --name NAME]` | Start a fresh sandbox and enter `pi` (default command). |
 | `pi-sbx attach NAME` | Re-enter an existing sandbox after re-checking policy. |
-| `pi-sbx collect NAME` | Fetch commits from the sandbox and show diff + executable paths. |
+| `pi-sbx collect NAME [--base REF] [--since SHA] [--patch]` | Fetch commits and review the branch tip. |
+| `pi-sbx sync NAME --from HOST_BRANCH` | Merge committed host changes into the sandbox branch. |
+| `pi-sbx import NAME --sha SHA --into HOST_BRANCH` | Create or fast-forward a host branch to a reviewed commit. |
 | `pi-sbx stop NAME` | Stop the VM while keeping commits. |
 | `pi-sbx rm NAME [--preserve \| --discard]` | Remove a sandbox (`--preserve` saves a host branch first). |
 | `pi-sbx ls` | List sandboxes and `pi-sbx` records. |

@@ -74,11 +74,22 @@ Until `pi-sbx setup` succeeds, every other command exits and asks you to run
   directory. Refuses sandboxes created for a different `lmstudio_port`.
   For a sandbox created before isolated sessions were introduced, collect its
   commits and create a fresh sandbox.
-- `pi-sbx collect NAME` — Runs `git fetch` from `sandbox-<name>` only (never
-  merges, checks out, cherry-picks, or pushes), then prints commits, diff stat,
-  and paths that can execute on the host (such as `package.json`, `.github/`,
-  `Makefile`, `.gitmodules`, `.envrc`, and shell scripts). Warns if the guest
-  worktree is dirty.
+- `pi-sbx collect NAME [--base REF] [--since SHA] [--patch]` — Fetches sandbox
+  branches and prints the guest's current branch and full fetched SHA. Shows
+  changes from the merge base with `REF` (default `HEAD`). Use `--since` with
+  the full SHA from the previous review for a second diff between the two
+  reviewed trees. `--patch` adds the diff contents. Collection flags paths
+  such as `.github/`, `Makefile`, and shell scripts and reports uncommitted
+  guest work.
+- `pi-sbx sync NAME --from HOST_BRANCH` — Fetches the named local branch's
+  commit through the sandbox's read-only source mount and merges it into the
+  sandbox's current branch. Exit the active `pi` session and commit guest work
+  before syncing. A conflicted merge stays in the sandbox for `attach`.
+- `pi-sbx import NAME --sha SHA --into HOST_BRANCH` — Creates or fast-forwards
+  a local branch to the full, reviewed SHA collected from this sandbox. If the
+  branch already contains that SHA, the command succeeds without changing it.
+  Diverged branches and branches checked out in any host worktree are protected
+  from updates. The command leaves the host worktree and index alone.
 - `pi-sbx stop NAME` — Stops the VM while keeping commits intact.
 - `pi-sbx rm NAME` — Safe removal: refuses if a `pi` session is active, the
   guest worktree is dirty, HEAD is detached, or uncollected commits exist.
@@ -89,6 +100,46 @@ Until `pi-sbx setup` succeeds, every other command exits and asks you to run
 - `pi-sbx update` — Records the latest `docker.io/sbx/pi-image:latest` index
   digest locally and deletes `verified.stamp` (re-run `pi-sbx verify` before
   `run`). Does not edit git or start a VM.
+
+### Review and update a pull request branch
+
+Use the pull request's base ref explicitly when reviewing, for example
+`origin/main`. In the examples, replace each `SHA_*` with the full SHA printed
+by `collect` for the sandbox's work branch. Keep the sandbox until review and
+any revisions are complete.
+
+1. After committing the initial changes in the sandbox, review the patch and
+   import the approved SHA into a new PR branch. Publish that branch using your
+   usual GitHub flow.
+
+   ```bash
+   pi-sbx collect task-a --base origin/main --patch
+   pi-sbx import task-a --sha SHA_A --into pr/task-a
+   ```
+
+2. For revisions, return to the same sandbox with `attach` and commit the
+   fixes on the same sandbox branch. Review the full PR patch and the changes
+   since `SHA_A` before importing `SHA_B` and pushing the updated PR branch.
+
+   ```bash
+   pi-sbx attach task-a
+   pi-sbx collect task-a --base origin/main --since SHA_A --patch
+   pi-sbx import task-a --sha SHA_B --into pr/task-a
+   ```
+
+3. If the host has its own commits on `pr/task-a`, sync them into the sandbox.
+   If the merge conflicts, use `pi-sbx attach task-a` to resolve the conflicts,
+   run tests, and commit the resolution. Switch any host worktree currently
+   on `pr/task-a` to another branch before importing the reviewed result.
+
+   ```bash
+   pi-sbx sync task-a --from pr/task-a
+   pi-sbx collect task-a --base origin/main --since SHA_B --patch
+   pi-sbx import task-a --sha SHA_MERGED --into pr/task-a
+   ```
+
+If the host branch advances again and diverges before import, sync the new host
+tip, collect and review the result, then import the newly approved SHA.
 
 ## Host settings changed by `setup`
 
