@@ -77,9 +77,13 @@ The model list should return HTTP `200` and include your configured model ID.
 To test inference, replace `YOUR_MODEL_ID` with the `model_id` from `config.env`.
 Expect HTTP `200` and a response with a non-empty `choices` array.
 
+<!-- markdownlint-disable MD013 -->
+
 ```text
 !curl -sSi --max-time 180 http://127.0.0.1:1234/v1/chat/completions -H 'Content-Type: application/json' -d '{"model":"YOUR_MODEL_ID","messages":[{"role":"user","content":"Reply with OK."}],"stream":false,"max_tokens":32}'
 ```
+
+<!-- markdownlint-enable MD013 -->
 
 The LM Studio management API should return HTTP `403` and
 `Denied by pi-sbx LM Studio relay`.
@@ -117,6 +121,17 @@ Bash runs in the same sandbox VM, outside Pi's Bubblewrap namespace. Use
 `pi-sbx attach NAME` to open Pi in its isolated session. See
 [operator access to the VM](docs/security.md#not-protected).
 
+### 6. Review and import committed changes
+
+```bash
+pi-sbx collect task-a --base main --patch
+pi-sbx import task-a --sha REVIEWED_SHA --into pr/task-a
+```
+
+Replace `REVIEWED_SHA` with the full SHA printed by `collect` after reviewing
+the patch. See [the review workflow](docs/usage.md#review-and-update-a-pull-request-branch)
+for revisions and host-side changes.
+
 ## Commands
 
 <!-- prettier-ignore -->
@@ -127,7 +142,9 @@ Bash runs in the same sandbox VM, outside Pi's Bubblewrap namespace. Use
 | `pi-sbx verify [--keep]` | Probe a throwaway VM and write `verified.stamp`. |
 | `pi-sbx [run --name NAME]` | Start a fresh sandbox and enter `pi` (default command). |
 | `pi-sbx attach NAME` | Re-enter an existing sandbox after re-checking policy. |
-| `pi-sbx collect NAME` | Fetch commits from the sandbox and show diff + executable paths. |
+| `pi-sbx collect NAME [--base REF] [--since SHA] [--patch]` | Fetch commits and review the branch tip. |
+| `pi-sbx sync NAME --from HOST_BRANCH` | Merge committed host changes into the sandbox branch. |
+| `pi-sbx import NAME --sha SHA --into HOST_BRANCH` | Create or fast-forward a host branch to a reviewed commit. |
 | `pi-sbx stop NAME` | Stop the VM while keeping commits. |
 | `pi-sbx rm NAME [--preserve \| --discard]` | Remove a sandbox (`--preserve` saves a host branch first). |
 | `pi-sbx ls` | List sandboxes and `pi-sbx` records. |

@@ -226,10 +226,16 @@ func (s *fakeSBX) guest(ctx context.Context, out, stderr io.Writer, guest string
 			}
 			if s.dirty {
 				fmt.Fprintln(out, "?? untracked")
+				return nil
 			}
-			return nil
 		}
-		return runCommand(ctx, nil, out, stderr, "git", append([]string{"-C", guest}, args[3:]...)...)
+		gitArgs := append([]string{"-C", guest}, args[3:]...)
+		for i, arg := range gitArgs {
+			if arg == sandboxSource+"/.git" {
+				gitArgs[i] = filepath.Join(s.inspectRepo, ".git")
+			}
+		}
+		return runCommand(ctx, nil, out, stderr, "git", gitArgs...)
 	case "node", "/usr/bin/node":
 		if args[1] == credentialsInGuest {
 			if args[2] != s.inspectRepo {

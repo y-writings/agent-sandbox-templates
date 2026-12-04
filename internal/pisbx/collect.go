@@ -12,6 +12,11 @@ type remoteBranch struct {
 	name, tip string
 }
 
+type collectOptions struct {
+	base, since string
+	patch       bool
+}
+
 var commitID = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
 
 func (a *app) uncollected(repo, remote string) ([]remoteBranch, error) {
@@ -44,16 +49,17 @@ func (a *app) uncollected(repo, remote string) ([]remoteBranch, error) {
 	return branches, nil
 }
 
-func (a *app) sandboxStatus(name, repo string) ([]byte, error) {
-	return a.sbxOutput("exec", name, "--", "git", "-C", repo, "status", "--porcelain")
+func (a *app) sandboxStatus(guestGit []string) ([]byte, error) {
+	return a.sbxOutput(append(guestGit, "status", "--porcelain")...)
 }
 
-func (a *app) sandboxBranch(name, repo string) error {
-	raw, err := a.sbxOutput("exec", name, "--", "git", "-C", repo, "symbolic-ref", "-q", "HEAD")
-	if err != nil || !strings.HasPrefix(strings.TrimSpace(string(raw)), "refs/heads/") {
-		return fmt.Errorf("sandbox %s has a detached or unreadable HEAD; create a branch inside the sandbox before collect or safe removal", name)
+func (a *app) sandboxBranch(name string, guestGit []string) (string, error) {
+	raw, err := a.sbxOutput(append(guestGit, "symbolic-ref", "-q", "HEAD")...)
+	branch, ok := strings.CutPrefix(strings.TrimSuffix(string(raw), "\n"), "refs/heads/")
+	if err != nil || !ok || branch == "" {
+		return "", fmt.Errorf("sandbox %s has a detached or unreadable HEAD; check out its work branch inside the sandbox", name)
 	}
-	return nil
+	return branch, nil
 }
 
 func (a *app) fetchSandbox(name, repo, remote string) error {
@@ -61,10 +67,11 @@ func (a *app) fetchSandbox(name, repo, remote string) error {
 	if err := a.sbx("exec", name, "--", "true"); err != nil {
 		return err
 	}
-	return a.git(repo, "fetch", remote)
+	return a.git(repo, "fetch", "--no-tags", "--no-recurse-submodules", "--no-prune", "--refmap=", remote,
+		"+refs/heads/*:refs/remotes/"+remote+"/*")
 }
 
-func (a *app) collect(name string) error {
+func (a *app) collect(name string, options collectOptions) error {
 	record, err := a.sandboxRecord(name)
 	if err != nil {
 		return err
@@ -77,31 +84,58 @@ func (a *app) collect(name string) error {
 	if err := a.fetchSandbox(name, repo, remote); err != nil {
 		return err
 	}
-	if err := a.sandboxBranch(name, repo); err != nil {
+	guestGit := []string{"exec", name, "--", "git", "-C", repo}
+	branch, err := a.sandboxBranch(name, guestGit)
+	if err != nil {
 		return err
 	}
-	raw, err := a.gitOutput(repo, "branch", "-r", "--list", remote+"/*")
+	remoteBranch := remote + "/" + branch
+	tip, err := a.resolveCommit(repo, "refs/remotes/"+remoteBranch)
+	if err != nil {
+		return fmt.Errorf("could not find the fetched tip of %s: %w", remoteBranch, err)
+	}
+	base, err := a.resolveCommit(repo, options.base)
+	if err != nil {
+		return err
+	}
+	remotes, err := a.gitOutput(repo, "branch", "-r", "--format=%(refname:short) %(objectname)", "--list", remote+"/*")
 	if err != nil {
 		return err
 	}
 	a.info("remote branches:")
-	a.show(raw)
+	a.show(remotes)
+	a.say("collected %s at %s", remoteBranch, tip)
+	if err := a.showChanges(repo, base, tip, options.patch, options.base == "HEAD"); err != nil {
+		return err
+	}
+	if options.since != "" {
+		previous, err := a.exactCommit(repo, options.since)
+		if err != nil {
+			return err
+		}
+		a.say("changes since previous review %s..%s", previous, tip)
+		if err := a.showDiff(repo, previous, tip, options.patch); err != nil {
+			return err
+		}
+	}
 	branches, err := a.uncollected(repo, remote)
 	if err != nil {
 		return err
 	}
 	a.say("uncollected branches (not contained in any local branch)")
 	for _, branch := range branches {
-		a.info("%s/%s", remote, branch.name)
-		if err := a.showChanges(repo, branch.tip); err != nil {
-			return err
+		a.info("%s/%s %s", remote, branch.name, branch.tip)
+		if remote+"/"+branch.name != remoteBranch {
+			if err := a.showChanges(repo, base, branch.tip, false, true); err != nil {
+				return err
+			}
 		}
 		a.info("to keep this tip: git -C %s branch %s %s", shellQuote(repo), shellQuote("preserve/"+name+"/"+branch.name), branch.tip)
 	}
 	if len(branches) == 0 {
 		a.info("every fetched tip is on a local branch")
 	}
-	status, err := a.sandboxStatus(name, repo)
+	status, err := a.sandboxStatus(guestGit)
 	switch {
 	case err != nil:
 		a.warn("could not read git status inside %s: %v", name, err)
@@ -114,25 +148,32 @@ func (a *app) collect(name string) error {
 	return nil
 }
 
-func (a *app) showChanges(repo, tip string) error {
-	raw, err := a.gitOutput(repo, "merge-base", "HEAD", tip)
+func (a *app) showChanges(repo, base, tip string, patch, allowUnrelated bool) error {
+	raw, err := a.gitOutput(repo, "merge-base", base, tip)
 	if err != nil {
-		a.warn("no merge-base with HEAD; showing the branch tip")
+		if !allowUnrelated {
+			return fmt.Errorf("could not find a merge base for %s and %s: %w", base, tip, err)
+		}
+		a.warn("no merge base with %s; showing the branch tip", base)
 		raw, err := a.gitOutput(repo, "log", "--oneline", "-n", "20", tip)
 		if err == nil {
 			a.show(raw)
 		}
 		return err
 	}
-	base := strings.TrimSpace(string(raw))
-	for _, args := range [][]string{{"log", "--oneline", base + ".." + tip}, {"diff", "--stat", base, tip}} {
-		raw, err := a.gitOutput(repo, args...)
-		if err != nil {
-			return err
-		}
-		a.show(raw)
+	base = strings.TrimSpace(string(raw))
+	a.info("changes from merge base %s..%s", base, tip)
+	commits, err := a.gitOutput(repo, "log", "--oneline", base+".."+tip)
+	if err != nil {
+		return err
 	}
-	paths, err := a.gitOutput(repo, "diff", "--name-only", "-z", base, tip)
+	a.show(commits)
+	return a.showDiff(repo, base, tip, patch)
+}
+
+func (a *app) showDiff(repo, base, tip string, patch bool) error {
+	diff := []string{"--no-pager", "diff", "--no-ext-diff", "--no-textconv", "--no-color", "--submodule=short", base, tip}
+	paths, err := a.gitOutput(repo, append(diff, "--name-only", "--no-renames", "-z", "--")...)
 	if err != nil {
 		return err
 	}
@@ -146,7 +187,10 @@ func (a *app) showChanges(repo, tip string) error {
 	if !flagged {
 		a.info("no executable-config paths in the diff")
 	}
-	return nil
+	if patch {
+		return a.git(repo, append(diff, "--stat", "--patch", "--")...)
+	}
+	return a.git(repo, append(diff, "--stat", "--")...)
 }
 
 func sensitivePath(path string) bool {
@@ -262,7 +306,8 @@ func (a *app) inspectWork(name, repo, remote string) ([]remoteBranch, error) {
 	if err := a.fetchSandbox(name, repo, remote); err != nil {
 		return nil, fmt.Errorf("refusing to remove %s because its commits could not be fetched: %w", name, err)
 	}
-	status, err := a.sandboxStatus(name, repo)
+	guestGit := []string{"exec", name, "--", "git", "-C", repo}
+	status, err := a.sandboxStatus(guestGit)
 	if err != nil {
 		return nil, fmt.Errorf("refusing to remove %s because its worktree could not be inspected: %w", name, err)
 	}
@@ -270,7 +315,7 @@ func (a *app) inspectWork(name, repo, remote string) ([]remoteBranch, error) {
 		a.show(status)
 		return nil, fmt.Errorf("refusing to remove %s while it has uncommitted work. Commit inside the sandbox and collect, or use --discard", name)
 	}
-	if err := a.sandboxBranch(name, repo); err != nil {
+	if _, err := a.sandboxBranch(name, guestGit); err != nil {
 		return nil, err
 	}
 	return a.uncollected(repo, remote)
