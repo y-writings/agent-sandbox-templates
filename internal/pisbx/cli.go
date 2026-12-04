@@ -30,9 +30,8 @@ const help = `pi-sbx — run pi inside Docker Sandboxes, talking only to host LM
   pi-sbx rm NAME [--preserve | --discard]
   pi-sbx update
 
-Setup is never implied by another command. Until setup has finished,
-every other command exits with an error and points here. Config is
-$PI_SBX_HOME/config.env (default ~/.config/pi-sbx/config.env).
+Run setup before sandbox operations. The config.env file lives in
+$PI_SBX_HOME, $XDG_CONFIG_HOME/pi-sbx, or ~/.config/pi-sbx, in that order.
 
 pi-sbx run uses the Git checkout containing the working directory.
 pi-sbx attach uses the checkout recorded when the sandbox was created.
@@ -106,17 +105,16 @@ func (a *app) execute(args []string) error {
 			var err error
 			if command == "run" {
 				name, err = a.run(args)
+				if err == nil && a.terminal {
+					record, err = a.sandboxRecord(name)
+				}
 			} else {
 				name, err = oneName("attach", args)
 				if err == nil {
-					err = a.attach(name)
+					record, err = a.attach(name)
 				}
 			}
 			if err == nil && a.terminal {
-				record, err = a.sandboxRecord(name)
-				if err != nil {
-					return err
-				}
 				session, err = a.lockSession(name)
 			}
 			return err
@@ -233,6 +231,11 @@ func runCommand(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer, 
 	return cmd.Run()
 }
 
+func (a app) withContext(ctx context.Context) *app {
+	a.ctx = ctx
+	return &a
+}
+
 func (a *app) output(name string, args ...string) ([]byte, error) {
 	var out, stderr bytes.Buffer
 	err := a.runCommand(a.ctx, nil, &out, &stderr, name, args...)
@@ -259,6 +262,10 @@ func (a *app) sbx(args ...string) error {
 
 func (a *app) sbxOutput(args ...string) ([]byte, error) {
 	return a.output("sbx", append([]string{"--no-input"}, args...)...)
+}
+
+func guestCommand(name string, args ...string) []string {
+	return append([]string{"exec", name, "--"}, args...)
 }
 
 func (a *app) git(repo string, args ...string) error {

@@ -1,8 +1,5 @@
 # Security & Architecture
 
-This document describes the isolation boundaries, fail-closed enforcement, and
-known limitations of `pi-sbx`.
-
 ## Threat model
 
 ### Protected
@@ -83,8 +80,9 @@ allow` opens that destination afterwards (`pi-sbx` will refuse to start new
 2. **Entrypoint separation**: The kit entrypoint is `sleep infinity`, not `pi`.
    After `sbx create`, `pi-sbx` attaches sandbox-scoped rules and runs
    `sbx policy check` for both allows and denies. `run` and `attach` launch
-   Pi through the same Bubblewrap session launcher. The launcher checks the
-   network namespace and disables privilege elevation before starting Pi.
+   Pi through the same Bubblewrap session launcher provided by the pinned
+   image and kit. The launcher checks that the namespace has only loopback
+   access and disables privilege elevation before starting Pi.
    Its loopback HTTP relay sends only `GET` or `HEAD /v1/models` and
    `POST /v1/chat/completions` to the configured LM Studio port. It
    constructs each upstream request without client authority or credentials.
@@ -105,9 +103,9 @@ allow` opens that destination afterwards (`pi-sbx` will refuse to start new
 4. **Shared core vs. per-agent kits**: `internal/pisbx/` and `shared/policies/`
    own network rules, the secret guard, host settings, clone lifecycle, collect,
    and verification. `templates/pi/` contains only the schemaVersion 2 kit,
-   `models.json` template, image digest pin, and guest probe. Future templates
-   (`opencode`, `codex`, `claude-code`) are expected to reuse the Go core
-   without adding provider allows or credentials.
+   rendered configuration templates, image digest pin, and guest scripts.
+   Future templates (`opencode`, `codex`, `claude-code`) share these constraints
+   and reuse the Go core.
 
 ## References
 

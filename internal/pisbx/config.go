@@ -204,18 +204,34 @@ func (a *app) version() (string, error) {
 	return strings.TrimSuffix(line, "\r"), nil
 }
 
-func verifyValues(version, digest, port string) (map[string]string, error) {
+type verificationField struct {
+	key, value string
+}
+
+func verifyValues(version, digest, port string) ([]verificationField, error) {
 	rules, err := assets.Pi.ReadFile(policyFile)
 	if err != nil {
 		return nil, err
 	}
-	return map[string]string{
-		"verification": "4",
-		"sbx_version":  version,
-		"image":        digest,
-		"port":         port,
-		"rules":        fmt.Sprintf("%x", sha256.Sum256(rules)),
+	return []verificationField{
+		{"verification", "4"},
+		{"sbx_version", version},
+		{"image", digest},
+		{"port", port},
+		{"rules", fmt.Sprintf("%x", sha256.Sum256(rules))},
 	}, nil
+}
+
+func verificationStamp(version, digest, port string) (string, error) {
+	fields, err := verifyValues(version, digest, port)
+	if err != nil {
+		return "", err
+	}
+	var stamp strings.Builder
+	for _, field := range fields {
+		fmt.Fprintf(&stamp, "%s=%s\n", field.key, field.value)
+	}
+	return stamp.String(), nil
 }
 
 func (a *app) requireVerified(version, digest, port string) error {
@@ -230,8 +246,8 @@ func (a *app) requireVerified(version, digest, port string) error {
 	if err != nil {
 		return err
 	}
-	for key, value := range want {
-		if got[key] != value {
+	for _, field := range want {
+		if got[field.key] != field.value {
 			return errors.New("verify stamp does not match the current verification checks, sbx version, image digest, port, or policy file. Run: pi-sbx verify")
 		}
 	}
@@ -284,8 +300,15 @@ func oneName(command string, args []string) (string, error) {
 	if len(args) != 1 {
 		return "", fmt.Errorf("usage: pi-sbx %s NAME", command)
 	}
-	if !validName.MatchString(args[0]) {
-		return "", fmt.Errorf("sandbox name is not accepted: %s", args[0])
+	if err := checkSandboxName(args[0]); err != nil {
+		return "", err
 	}
 	return args[0], nil
+}
+
+func checkSandboxName(name string) error {
+	if !validName.MatchString(name) {
+		return fmt.Errorf("sandbox name is not accepted: %s", name)
+	}
+	return nil
 }

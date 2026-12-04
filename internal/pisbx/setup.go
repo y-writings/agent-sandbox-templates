@@ -133,7 +133,7 @@ func (a *app) setup(check, reset bool) error {
 		if err := writeFile(configPath, example); err != nil {
 			return err
 		}
-		a.info("wrote %s from the example. Edit repo, context_window, and max_tokens.", configPath)
+		a.info("wrote %s from the example. Edit context_window and max_tokens.", configPath)
 	} else if err != nil {
 		return err
 	}

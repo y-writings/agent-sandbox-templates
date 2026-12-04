@@ -265,19 +265,10 @@ func TestRepoGuard(t *testing.T) {
 }
 
 func TestGuestProbeKeepsCompleteModelResponse(t *testing.T) {
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("Node is needed only to exercise the in-sandbox JavaScript probe")
-	}
+	node, script := copyGuestScript(t, filepath.Base(probeInGuest))
 	response := `{"data":[` + strings.Repeat(`{"id":"padding-model"},`, 80) + modelResponse[len(`{"data":[`):]
 	port := lmPortWithResponse(t, response)
-	path := filepath.Join(t.TempDir(), "probe.js")
-	raw, err := assets.Pi.ReadFile(kitSource + "/files/home/pi-sbx-probe.js")
-	if err != nil {
-		t.Fatal(err)
-	}
-	putFile(t, path, string(raw))
-	output, err := exec.Command(node, path, "GET", "http://127.0.0.1:"+port+"/v1/models", "", "5000").CombinedOutput()
+	output, err := exec.Command(node, script, "GET", "http://127.0.0.1:"+port+"/v1/models", "", "5000").CombinedOutput()
 	if err != nil {
 		t.Fatalf("probe: %v\n%s", err, output)
 	}

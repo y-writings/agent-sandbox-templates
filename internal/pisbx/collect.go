@@ -19,8 +19,21 @@ type collectOptions struct {
 
 var commitID = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
 
+func sandboxRemote(name string) string {
+	return "sandbox-" + name
+}
+
+func remoteRefs(remote string) string {
+	return "refs/remotes/" + remote + "/"
+}
+
+func (a *app) refsContain(repo, prefix, commit string) (bool, error) {
+	raw, err := a.gitOutput(repo, "for-each-ref", "--count=1", "--format=%(refname)", "--contains", commit, prefix)
+	return len(raw) != 0, err
+}
+
 func (a *app) uncollected(repo, remote string) ([]remoteBranch, error) {
-	prefix := "refs/remotes/" + remote + "/"
+	prefix := remoteRefs(remote)
 	raw, err := a.gitOutput(repo, "for-each-ref", "--format=%(refname)%00%(objectname)", prefix)
 	if err != nil {
 		return nil, err
@@ -38,11 +51,11 @@ func (a *app) uncollected(repo, remote string) ([]remoteBranch, error) {
 		if name == "HEAD" {
 			continue
 		}
-		local, err := a.gitOutput(repo, "for-each-ref", "--count=1", "--format=%(refname)", "--contains", tip, "refs/heads/")
+		collected, err := a.refsContain(repo, "refs/heads/", tip)
 		if err != nil {
 			return nil, err
 		}
-		if len(local) == 0 {
+		if !collected {
 			branches = append(branches, remoteBranch{name, tip})
 		}
 	}
@@ -76,7 +89,7 @@ func (a *app) collect(name string, options collectOptions) error {
 	if err != nil {
 		return err
 	}
-	repo, remote := record["repo"], "sandbox-"+name
+	repo, remote := record["repo"], sandboxRemote(name)
 	if _, err := a.gitOutput(repo, "remote", "get-url", remote); err != nil {
 		return fmt.Errorf("host repo has no usable remote %s: %w", remote, err)
 	}
@@ -84,13 +97,13 @@ func (a *app) collect(name string, options collectOptions) error {
 	if err := a.fetchSandbox(name, repo, remote); err != nil {
 		return err
 	}
-	guestGit := []string{"exec", name, "--", "git", "-C", repo}
+	guestGit := guestCommand(name, "git", "-C", repo)
 	branch, err := a.sandboxBranch(name, guestGit)
 	if err != nil {
 		return err
 	}
 	remoteBranch := remote + "/" + branch
-	tip, err := a.resolveCommit(repo, "refs/remotes/"+remoteBranch)
+	tip, err := a.resolveCommit(repo, remoteRefs(remote)+branch)
 	if err != nil {
 		return fmt.Errorf("could not find the fetched tip of %s: %w", remoteBranch, err)
 	}
@@ -187,10 +200,11 @@ func (a *app) showDiff(repo, base, tip string, patch bool) error {
 	if !flagged {
 		a.info("no executable-config paths in the diff")
 	}
+	diff = append(diff, "--stat")
 	if patch {
-		return a.git(repo, append(diff, "--stat", "--patch", "--")...)
+		diff = append(diff, "--patch")
 	}
-	return a.git(repo, append(diff, "--stat", "--")...)
+	return a.git(repo, append(diff, "--")...)
 }
 
 func sensitivePath(path string) bool {
@@ -258,27 +272,24 @@ func (a *app) remove(name string, mode removeMode) error {
 		}
 		defer session.Close()
 	}
-	repo, remote := record["repo"], "sandbox-"+name
+	repo, remote := record["repo"], sandboxRemote(name)
+	branches, err := a.inspectWork(name, repo, remote)
 	if mode == discard {
-		if _, err := a.inspectWork(name, repo, remote); err != nil {
+		if err != nil {
 			a.warn("%v", err)
 		}
 		a.warn("discarding sandbox %s, including anything not on a local branch", name)
-	} else {
-		branches, err := a.inspectWork(name, repo, remote)
-		if err != nil {
-			return err
+	} else if err != nil {
+		return err
+	} else if len(branches) != 0 {
+		for _, branch := range branches {
+			a.info("uncollected: %s/%s", remote, branch.name)
 		}
-		if len(branches) != 0 {
-			for _, branch := range branches {
-				a.info("uncollected: %s/%s", remote, branch.name)
-			}
-			if mode == safeRemove {
-				return fmt.Errorf("refusing to remove %s: %w. Re-run with --preserve or --discard", name, errUncollected)
-			}
-			if err := a.preserveBranches(repo, name, branches); err != nil {
-				return err
-			}
+		if mode == safeRemove {
+			return fmt.Errorf("refusing to remove %s: %w. Re-run with --preserve or --discard", name, errUncollected)
+		}
+		if err := a.preserveBranches(repo, name, branches); err != nil {
+			return err
 		}
 	}
 	if err := a.sbx("rm", "--force", name); err != nil {
@@ -306,7 +317,7 @@ func (a *app) inspectWork(name, repo, remote string) ([]remoteBranch, error) {
 	if err := a.fetchSandbox(name, repo, remote); err != nil {
 		return nil, fmt.Errorf("refusing to remove %s because its commits could not be fetched: %w", name, err)
 	}
-	guestGit := []string{"exec", name, "--", "git", "-C", repo}
+	guestGit := guestCommand(name, "git", "-C", repo)
 	status, err := a.sandboxStatus(guestGit)
 	if err != nil {
 		return nil, fmt.Errorf("refusing to remove %s because its worktree could not be inspected: %w", name, err)

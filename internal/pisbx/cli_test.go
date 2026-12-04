@@ -355,15 +355,11 @@ func putVerified(t *testing.T, a *app, port string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	values, err := verifyValues(fakeVersion, digest, port)
+	stamp, err := verificationStamp(fakeVersion, digest, port)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var text strings.Builder
-	for key, value := range values {
-		fmt.Fprintf(&text, "%s=%s\n", key, value)
-	}
-	putFile(t, filepath.Join(a.home, "verified.stamp"), text.String())
+	putFile(t, filepath.Join(a.home, "verified.stamp"), stamp)
 }
 
 func requireError(t *testing.T, err error, substring string) {

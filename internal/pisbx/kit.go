@@ -66,7 +66,7 @@ func renderKit(cfg config, digest string) (map[string][]byte, error) {
 			return nil, err
 		}
 		var formatted bytes.Buffer
-		// Model IDs and ports are validated before reaching the JSON templates.
+		// parseConfig restricts model IDs to JSON-safe characters.
 		if err := json.Indent(&formatted, []byte(render.Replace(string(template))), "", "  "); err != nil {
 			return nil, fmt.Errorf("render %s: %w", name, err)
 		}
