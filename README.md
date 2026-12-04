@@ -1,8 +1,8 @@
 # Sandbox templates
 
 Run coding agents inside a Docker Sandboxes (`sbx`) microVM isolated to your
-host's LM Studio `/v1` API (default port `1234`). Currently ships the `pi`
-template via the `pi-sbx` CLI. Secrets and local config stay outside git.
+host's LM Studio `/v1` API (default port `1234`). Use `pi-sbx` for Pi or
+`opencode-sbx` for OpenCode. Secrets and local config stay outside Git.
 
 ## Prerequisites
 
@@ -11,7 +11,33 @@ template via the `pi-sbx` CLI. Secrets and local config stay outside git.
 - `git`
 - LM Studio serving on `127.0.0.1:1234` with a model loaded
 
-## Quickstart
+## OpenCode quickstart
+
+Start LM Studio on `127.0.0.1` with a tool-capable model loaded and API token
+authentication disabled. Install and initialize the OpenCode template:
+
+```bash
+go install ./cmd/opencode-sbx
+opencode-sbx setup
+```
+
+In `~/.config/opencode-sbx/config.env`, set `model_id` to the ID returned by
+`curl -fsS http://127.0.0.1:1234/v1/models`. Set `context_window` to the
+loaded context length and `max_tokens` to the desired output limit. `setup`
+fills `model_id` automatically when LM Studio reports exactly one model.
+
+```bash
+opencode-sbx build
+opencode-sbx verify
+# From the Git checkout you want to clone:
+opencode-sbx run --name task-a
+```
+
+Use `opencode-sbx attach task-a` to re-enter the clone from any directory.
+See the [OpenCode guide](templates/opencode/README.md) for the isolation
+checks and an interactive test of streaming and tool calls.
+
+## Pi quickstart
 
 ### 1. Install
 

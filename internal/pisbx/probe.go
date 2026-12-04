@@ -265,10 +265,12 @@ func (v *verification) checkNetwork() {
 	v.check(err == nil && status == 200 && slices.ContainsFunc(strings.Split(body, "\n"), func(line string) bool {
 		return strings.HasPrefix(line, "data:")
 	}), "isolated session streaming chat returned SSE")
-	raw, err = v.sessionProbe("GET", sessionBase+"/mcp", "", 5*time.Second)
-	status, body = probeResponse(raw)
-	v.check(err == nil && status == 403 && strings.TrimSpace(body) == "Denied by pi-sbx LM Studio relay",
-		"isolated session relay rejects non-inference routes")
+	for _, route := range []string{"/mcp", "/api/v1/models"} {
+		raw, err = v.sessionProbe("GET", sessionBase+route, "", 5*time.Second)
+		status, body = probeResponse(raw)
+		v.check(err == nil && status == 403 && strings.TrimSpace(body) == "Denied by pi-sbx LM Studio relay",
+			"isolated session relay rejects "+route)
+	}
 
 	raw, err = v.sessionProbe("POST", "http://mcp-gateway.docker.internal/mcp", "{}", 5*time.Second)
 	refusal := strings.TrimSpace(raw)

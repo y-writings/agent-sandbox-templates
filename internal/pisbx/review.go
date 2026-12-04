@@ -49,7 +49,7 @@ func (a *app) sync(name, from string) error {
 	}
 	repo, port := record["repo"], record["port"]
 	if record["session"] != "loopback" {
-		return fmt.Errorf("sandbox %s predates isolated pi sessions. Collect its changes and create a fresh sandbox to use sync", name)
+		return fmt.Errorf("sandbox %s predates isolated %s sessions. Collect its changes and create a fresh sandbox to use sync", name, a.template.displayName)
 	}
 	ref, err := a.hostBranchRef(repo, from)
 	if err != nil {
@@ -85,7 +85,7 @@ func (a *app) sync(name, from string) error {
 		return err
 	}
 	if a.mergeInProgress(guestGit) {
-		return fmt.Errorf("sandbox %s has a merge in progress. Resume with: pi-sbx attach %s", name, name)
+		return fmt.Errorf("sandbox %s has a merge in progress. Resume with: %s attach %s", name, a.template.cli(), name)
 	}
 	if len(status) != 0 {
 		a.show(status)
@@ -105,11 +105,11 @@ func (a *app) sync(name, from string) error {
 		"--no-squash", "--commit", "--no-autostash", "--no-overwrite-ignore", tip)...)
 	if err != nil {
 		if a.mergeInProgress(guestGit) {
-			return fmt.Errorf("merge left in sandbox %s. Resolve and commit it with: pi-sbx attach %s: %w", name, name, err)
+			return fmt.Errorf("merge left in sandbox %s. Resolve and commit it with: %s attach %s: %w", name, a.template.cli(), name, err)
 		}
 		return fmt.Errorf("could not merge host commit %s in sandbox %s: %w", tip, name, err)
 	}
-	a.info("collect the synchronized branch for review: pi-sbx collect %s --patch", name)
+	a.info("collect the synchronized branch for review: %s collect %s --patch", a.template.cli(), name)
 	return nil
 }
 
@@ -137,7 +137,7 @@ func (a *app) importCommit(name, approved, into string) error {
 		return err
 	}
 	if !fetched {
-		return fmt.Errorf("%s was not collected from sandbox %s. Run: pi-sbx collect %s --patch", sha, name, name)
+		return fmt.Errorf("%s was not collected from sandbox %s. Run: %s collect %s --patch", sha, name, a.template.cli(), name)
 	}
 	if _, err := a.gitOutput(repo, "symbolic-ref", "-q", ref); err == nil {
 		return fmt.Errorf("host branch %q is a symbolic ref", into)
@@ -155,7 +155,7 @@ func (a *app) importCommit(name, approved, into string) error {
 		if fastForward, err := a.isAncestor(repo, tip, sha); err != nil {
 			return err
 		} else if !fastForward {
-			return fmt.Errorf("host branch %q and %s have diverged. Run pi-sbx sync %s --from %s, then collect and review again before importing", into, sha, name, shellQuote(into))
+			return fmt.Errorf("host branch %q and %s have diverged. Run %s sync %s --from %s, then collect and review again before importing", into, sha, a.template.cli(), name, shellQuote(into))
 		}
 	} else if !exitOne(err) {
 		return err

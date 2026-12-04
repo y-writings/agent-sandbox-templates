@@ -2,13 +2,16 @@ package pisbx
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -16,15 +19,14 @@ import (
 )
 
 const (
-	kitSource          = "templates/pi/kit"
 	agentDir           = "files/home/.pi/agent"
+	sharedGuest        = "shared/guest/"
 	probeInGuest       = "/home/agent/pi-sbx-probe.js"
 	credentialsInGuest = "/home/agent/pi-sbx-credentials.js"
 	sessionInGuest     = "/usr/local/lib/pi-sbx/session.js"
 )
 
 var (
-	pinnedImage = regexp.MustCompile(`docker\.io/sbx/pi-image@sha256:[0-9a-f]{64}`)
 	kitGrants   = regexp.MustCompile(`(?m)^(permissions|credentials):`)
 	placeholder = regexp.MustCompile(`__(MODEL_ID|CONTEXT_WINDOW|MAX_TOKENS)__`)
 )
@@ -33,35 +35,34 @@ func sessionArgs(port, repo string, command ...string) []string {
 	return append([]string{"/usr/bin/node", sessionInGuest, port, repo}, command...)
 }
 
-func renderKit(cfg config, digest string) (map[string][]byte, error) {
-	spec, err := assets.Pi.ReadFile(kitSource + "/spec.yaml")
+func (t agentTemplate) renderKit(cfg config, digest string) (map[string][]byte, error) {
+	kitSource := t.source() + "/kit"
+	spec, err := assets.Files.ReadFile(kitSource + "/spec.yaml")
 	if err != nil {
 		return nil, err
 	}
+	image := "docker.io/" + t.imageRepo() + "@"
+	pinnedImage := regexp.MustCompile(regexp.QuoteMeta(image) + `sha256:[0-9a-f]{64}`)
 	if len(pinnedImage.FindAll(spec, 2)) != 1 || kitGrants.Match(spec) {
-		return nil, errors.New("kit spec requires one pinned pi image and no permissions or credentials")
+		return nil, fmt.Errorf("kit spec requires one pinned %s image and no permissions or credentials", t.displayName)
 	}
 	files := map[string][]byte{
-		"spec.yaml": pinnedImage.ReplaceAll(spec, []byte("docker.io/sbx/pi-image@"+digest)),
+		"spec.yaml": pinnedImage.ReplaceAll(spec, []byte(image+digest)),
 	}
-	err = fs.WalkDir(assets.Pi, kitSource+"/files", func(path string, entry fs.DirEntry, err error) error {
-		if err != nil || entry.IsDir() {
-			return err
+	for _, name := range []string{"pi-sbx-session.js", filepath.Base(probeInGuest), filepath.Base(credentialsInGuest)} {
+		content, err := assets.Files.ReadFile(sharedGuest + name)
+		if err != nil {
+			return nil, err
 		}
-		content, err := assets.Pi.ReadFile(path)
-		files[strings.TrimPrefix(path, kitSource+"/")] = content
-		return err
-	})
-	if err != nil {
-		return nil, err
+		files["files/home/"+name] = content
 	}
 	render := strings.NewReplacer(
 		"__MODEL_ID__", cfg.model,
 		"__CONTEXT_WINDOW__", strconv.Itoa(cfg.contextWindow),
 		"__MAX_TOKENS__", strconv.Itoa(cfg.maxTokens),
 	)
-	for _, name := range []string{"models.json", "settings.json"} {
-		template, err := assets.Pi.ReadFile(kitSource + "/templates/" + name + ".tmpl")
+	for _, name := range t.configFiles {
+		template, err := assets.Files.ReadFile(kitSource + "/templates/" + name + ".tmpl")
 		if err != nil {
 			return nil, err
 		}
@@ -70,7 +71,7 @@ func renderKit(cfg config, digest string) (map[string][]byte, error) {
 		if err := json.Indent(&formatted, []byte(render.Replace(string(template))), "", "  "); err != nil {
 			return nil, fmt.Errorf("render %s: %w", name, err)
 		}
-		files[agentDir+"/"+name] = formatted.Bytes()
+		files[t.configDir+"/"+name] = formatted.Bytes()
 	}
 	for name, data := range files {
 		if placeholder.Match(data) {
@@ -80,8 +81,20 @@ func renderKit(cfg config, digest string) (map[string][]byte, error) {
 	return files, nil
 }
 
+func (t agentTemplate) kitHash(cfg config, digest string) (string, error) {
+	files, err := t.renderKit(cfg, digest)
+	if err != nil {
+		return "", err
+	}
+	hash := sha256.New()
+	for _, name := range slices.Sorted(maps.Keys(files)) {
+		fmt.Fprintf(hash, "%s\x00%x\n", name, sha256.Sum256(files[name]))
+	}
+	return fmt.Sprintf("%x", hash.Sum(nil)), nil
+}
+
 func (a *app) build(cfg config, digest string) error {
-	files, err := renderKit(cfg, digest)
+	files, err := a.template.renderKit(cfg, digest)
 	if err != nil {
 		return err
 	}
@@ -130,7 +143,7 @@ func (a *app) build(cfg config, digest string) error {
 }
 
 func (a *app) checkKit(cfg config, digest string) error {
-	files, err := renderKit(cfg, digest)
+	files, err := a.template.renderKit(cfg, digest)
 	if err != nil {
 		return err
 	}
@@ -165,10 +178,10 @@ func (a *app) checkKit(cfg config, digest string) error {
 		return nil
 	})
 	if err != nil {
-		return fmt.Errorf("cannot use rendered kit. Run: pi-sbx build: %w", err)
+		return fmt.Errorf("cannot use rendered kit. Run: %s build: %w", a.template.cli(), err)
 	}
 	if seen != len(files) {
-		return errors.New("rendered kit is incomplete. Run: pi-sbx build")
+		return fmt.Errorf("rendered kit is incomplete. Run: %s build", a.template.cli())
 	}
 	return nil
 }

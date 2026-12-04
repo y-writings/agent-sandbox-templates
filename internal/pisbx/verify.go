@@ -1,6 +1,7 @@
 package pisbx
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -38,7 +39,7 @@ func (a *app) verify(keep bool) (err error) {
 	if err := a.build(cfg, digest); err != nil {
 		return err
 	}
-	v := verification{a: a, cfg: cfg, name: newName()}
+	v := verification{a: a, cfg: cfg, name: a.template.newName()}
 	defer func() {
 		fmt.Fprintf(a.out, "\n== result: %d pass, %d fail\n", v.passed, v.failed)
 	}()
@@ -103,14 +104,17 @@ func (a *app) verify(keep bool) (err error) {
 	v.checkFilesystem()
 	v.checkNetwork()
 	v.checkCredentials()
+	if a.template.name == openCodeTemplate.name && v.failed == 0 {
+		v.checkOpenCode()
+	}
 	if err := v.checkGit(); err != nil {
 		v.check(false, "git collect and removal completed")
 		return err
 	}
 	if v.failed > 0 {
-		return errors.New("verify failed. Run pi-sbx verify again after correcting the failures")
+		return fmt.Errorf("verify failed. Run %s verify again after correcting the failures", a.template.cli())
 	}
-	stamp, err := verificationStamp(version, digest, cfg.port)
+	stamp, err := a.verificationStamp(version, digest, cfg)
 	if err != nil {
 		return err
 	}
@@ -119,6 +123,29 @@ func (a *app) verify(keep bool) (err error) {
 	}
 	a.info("wrote %s", stampPath)
 	return nil
+}
+
+func (v *verification) checkOpenCode() {
+	ctx, cancel := context.WithTimeout(v.a.ctx, 180*time.Second)
+	defer cancel()
+	args := append(v.a.template.launchArgs(), "run", "--format", "json", "--archived", "Reply with OK. Do not use tools.")
+	raw, err := v.a.withContext(ctx).sbxOutput(guestCommand(v.name, sessionArgs(v.cfg.port, v.repo, args...)...)...)
+	receivedText := false
+	for line := range bytes.SplitSeq(raw, []byte("\n")) {
+		var event struct {
+			Type string
+			Part struct{ Text string }
+		}
+		if json.Unmarshal(line, &event) != nil {
+			continue
+		}
+		if event.Type == "error" {
+			v.check(false, "OpenCode reported an inference error")
+			return
+		}
+		receivedText = receivedText || event.Type == "text" && strings.TrimSpace(event.Part.Text) != ""
+	}
+	v.check(err == nil && receivedText, "OpenCode returned text using the configured LM Studio model")
 }
 
 func (v *verification) check(ok bool, label string) {
@@ -275,7 +302,9 @@ func (v *verification) checkCredentials() {
 		case "absent", "empty", "placeholder", "reference-absent", "reference-empty", "guest-env-set-route-unverified":
 			report.MCP = v.checkMCPGateway(report.MCP == "guest-env-set-route-unverified")
 		}
-		v.check(report.Offline, "PI_OFFLINE=1 inside the sandbox")
+		if a.template.name == piTemplate.name {
+			v.check(report.Offline, "PI_OFFLINE=1 inside the sandbox")
+		}
 		for _, check := range []struct {
 			label, status string
 			safe, unsafe  []string

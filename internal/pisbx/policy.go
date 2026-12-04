@@ -68,7 +68,7 @@ func validMethod(method string) bool {
 }
 
 func (a *app) applyPolicy(name, port string) error {
-	raw, err := assets.Pi.ReadFile(policyFile)
+	raw, err := assets.Files.ReadFile(policyFile)
 	if err != nil {
 		return err
 	}
@@ -116,9 +116,9 @@ func (a *app) checkPreset() error {
 	case "empty":
 		return nil
 	case "uninitialized":
-		return errors.New("global network policy is not initialized. Run: pi-sbx setup")
+		return fmt.Errorf("global network policy is not initialized. Run: %s setup", a.template.cli())
 	default:
-		return errors.New("global policy has default allow rules. Run: pi-sbx setup --set-preset deny-all")
+		return fmt.Errorf("global policy has default allow rules. Run: %s setup --set-preset deny-all", a.template.cli())
 	}
 }
 

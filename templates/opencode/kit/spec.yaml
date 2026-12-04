@@ -1,0 +1,32 @@
+schemaVersion: "2"
+kind: sandbox
+name: opencode-lmstudio
+displayName: OpenCode (host LM Studio only)
+description: OpenCode with host LM Studio and no network or credential grants.
+sandbox:
+  image: docker.io/sbx/opencode-image@sha256:75d4ef362923d645c98ceecc8f120beb144f6be37a6e99b93a50b1417ff441c1
+  # opencode-sbx starts the agent after checking the sandbox policy.
+  entrypoint:
+    - sleep
+    - infinity
+agentInstructions:
+  filename: AGENTS.md
+  content: |
+    You are OpenCode inside a Docker Sandboxes microVM. The only reachable
+    service is the host LM Studio inference API. Use tools already in the VM.
+    Work in the Git clone and commit on a new branch. The user fetches and
+    reviews changes on the host. Do not push.
+setup:
+  install:
+    - command: 'install -D -m 0644 /home/agent/pi-sbx-session.js /usr/local/lib/pi-sbx/session.js'
+      user: "0"
+      description: Install the protected session launcher
+    - command: 'install -D -m 0644 /home/agent/opencode.json /etc/opencode/opencode.json'
+      user: "0"
+      description: Install the managed OpenCode configuration
+    - command: 'install -D -m 0755 /home/agent/.opencode/bin/opencode /usr/local/bin/opencode-sbx-agent'
+      user: "0"
+      description: Install the pinned OpenCode executable in the read-only session tree
+    - command: 'git config --global user.name opencode-sbx && git config --global user.email opencode-sbx@localhost'
+      user: "1000"
+      description: Give the agent a sandbox-local Git identity

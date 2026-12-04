@@ -236,14 +236,14 @@ const (
 
 var errUncollected = errors.New("fetched commits are not on a local branch")
 
-func removeOptions(args []string) (string, removeMode, error) {
+func (a *app) removeOptions(args []string) (string, removeMode, error) {
 	var names []string
 	mode := safeRemove
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
 		case "--preserve", "--discard":
 			if mode != safeRemove {
-				return "", mode, errors.New("usage: pi-sbx rm NAME [--preserve | --discard]")
+				return "", mode, fmt.Errorf("usage: %s rm NAME [--preserve | --discard]", a.template.cli())
 			}
 			mode = preserve
 			if args[i] == "--discard" {
@@ -256,7 +256,7 @@ func removeOptions(args []string) (string, removeMode, error) {
 			names = append(names, args[i])
 		}
 	}
-	name, err := oneName("rm", names)
+	name, err := a.oneName("rm", names)
 	return name, mode, err
 }
 

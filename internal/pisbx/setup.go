@@ -77,7 +77,7 @@ func (a *app) checkHostSettings() error {
 			return fmt.Errorf("cannot read sbx setting %s. If signed out, run sbx login: %w", setting.key, err)
 		}
 		if value != setting.value {
-			return fmt.Errorf("sbx setting %s is %s, want %s. These settings affect every local sandbox. Run: pi-sbx setup", setting.key, value, setting.value)
+			return fmt.Errorf("sbx setting %s is %s, want %s. These settings affect every local sandbox. Run: %s setup", setting.key, value, setting.value, a.template.cli())
 		}
 	}
 	return nil
@@ -126,7 +126,7 @@ func (a *app) setup(check, reset bool) error {
 
 	configPath := filepath.Join(a.home, "config.env")
 	if _, err := os.Stat(configPath); errors.Is(err, fs.ErrNotExist) {
-		example, err := assets.Pi.ReadFile(configExample)
+		example, err := assets.Files.ReadFile(configExample)
 		if err != nil {
 			return err
 		}
@@ -162,7 +162,7 @@ func (a *app) setup(check, reset bool) error {
 		return err
 	}
 	a.say("setup finished")
-	a.info("Next: edit %s, then run: pi-sbx build && pi-sbx verify", configPath)
+	a.info("Next: edit %s, then run: %s build && %s verify", configPath, a.template.cli(), a.template.cli())
 	return nil
 }
 
@@ -180,7 +180,7 @@ func (a *app) setupPreset(reset bool) error {
 		a.info("deny-all removes the balanced baseline for every sandbox on this machine.")
 	case "allows":
 		if !reset {
-			return errors.New("global policy is not deny-all. Switching deletes every local rule and stops every sandbox. Re-run: pi-sbx setup --set-preset deny-all")
+			return fmt.Errorf("global policy is not deny-all. Switching deletes every local rule and stops every sandbox. Re-run: %s setup --set-preset deny-all", a.template.cli())
 		}
 		a.warn("resetting local policy. This deletes every local rule, stops running sandboxes, and then sets deny-all.")
 		if err := a.sbx("policy", "reset", "--force"); err != nil {
