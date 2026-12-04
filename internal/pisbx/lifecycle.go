@@ -26,8 +26,8 @@ func (a *app) run(args []string) (string, error) {
 	default:
 		return "", errors.New("usage: pi-sbx run [--name NAME]")
 	}
-	if !validName.MatchString(name) {
-		return "", fmt.Errorf("sandbox name is not accepted: %s", name)
+	if err := checkSandboxName(name); err != nil {
+		return "", err
 	}
 	raw, err := a.output("git", "rev-parse", "--show-toplevel")
 	if err != nil {
@@ -44,35 +44,35 @@ func (a *app) run(args []string) (string, error) {
 	return name, a.createSandbox(name, repo, cfg, digest)
 }
 
-func (a *app) attach(name string) error {
+func (a *app) attach(name string) (map[string]string, error) {
 	record, err := a.sandboxRecord(name)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	cfg, _, err := a.prepareRun(record["repo"])
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if record["port"] != cfg.port {
-		return fmt.Errorf("sandbox %s was created for LM Studio port %q and config is now %s. Create a fresh sandbox with: pi-sbx run", name, record["port"], cfg.port)
+		return nil, fmt.Errorf("sandbox %s was created for LM Studio port %q and config is now %s. Create a fresh sandbox with: pi-sbx run", name, record["port"], cfg.port)
 	}
 	if record["session"] != "loopback" {
-		return fmt.Errorf("sandbox %s predates isolated pi sessions. Collect its work and create a fresh sandbox with: pi-sbx run", name)
+		return nil, fmt.Errorf("sandbox %s predates isolated pi sessions. Collect its work and create a fresh sandbox with: pi-sbx run", name)
 	}
 	exists, err := a.sandboxExists(name)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if !exists {
-		return fmt.Errorf("sandbox %s is not in sbx ls", name)
+		return nil, fmt.Errorf("sandbox %s is not in sbx ls", name)
 	}
 	if _, err := a.inspectWorkspace(name, record["repo"]); err != nil {
-		return fmt.Errorf("refusing to attach to sandbox %s: %w", name, err)
+		return nil, fmt.Errorf("refusing to attach to sandbox %s: %w", name, err)
 	}
 	if err := a.applyPolicy(name, cfg.port); err != nil {
-		return err
+		return nil, err
 	}
-	return a.checkSandboxPolicy(name, cfg.port)
+	return record, a.checkSandboxPolicy(name, cfg.port)
 }
 
 func (a *app) prepareRun(repo string) (config, string, error) {
@@ -170,9 +170,7 @@ func (a *app) configureSandbox(name, repo, port, digest string) error {
 func (a *app) cleanupSandbox(name string) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(a.ctx), 30*time.Second)
 	defer cancel()
-	cleanup := *a
-	cleanup.ctx = ctx
-	if _, err := cleanup.sbxOutput("rm", "--force", name); err != nil {
+	if _, err := a.withContext(ctx).sbxOutput("rm", "--force", name); err != nil {
 		return fmt.Errorf("could not clean up sandbox %s: %w", name, err)
 	}
 	return removeFile(a.statePath(name))

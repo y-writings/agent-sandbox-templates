@@ -2,18 +2,14 @@
 
 # Usage & Configuration
 
-Detailed reference for `pi-sbx` configuration, commands, global host settings,
-repository layout, and testing.
-
 ## Configuration
 
-`pi-sbx` stores local state under `~/.config/pi-sbx/` (override with
-`$PI_SBX_HOME`):
+`pi-sbx` uses `$PI_SBX_HOME`, then `$XDG_CONFIG_HOME/pi-sbx`, then
+`~/.config/pi-sbx` for local state.
 
 - `config.env` — local settings (created once by `pi-sbx setup`)
 - `kit/` — rendered sandbox kit
-- `verified.stamp` — verification stamp for the current `sbx` version, image
-  digest, port, and policy file
+- `setup.stamp` and `verified.stamp` — setup and verification records
 - per-sandbox records and optional updated image digest
 
 None of these files are committed to git.
@@ -25,11 +21,11 @@ ports, or run modes. See [`config.env.example`](../config.env.example).
 <!-- prettier-ignore -->
 | Key | Required | Default | Description |
 | --- | --- | --- | --- |
-| `lmstudio_port` | No | `1234` | Host LM Studio port. Only this `localhost` port is allowed. |
-| `model_id` | Yes | Auto | Auto-filled by `setup` if `/v1/models` returns one model; otherwise set an ID from `curl -s http://127.0.0.1:1234/v1/models`. |
-| `context_window` | Yes | — | Context window loaded in LM Studio (no default). |
-| `max_tokens` | Yes | — | Max output tokens for pi (no default). |
-| `cpus` | No | `4` | VM vCPUs (`1`–`32`; `0` is rejected). |
+| `lmstudio_port` | No | `1234` | Host LM Studio port (`1`–`65535`). |
+| `model_id` | Yes | Auto | Set by `setup` if `/v1/models` returns one model. Otherwise request the list on the configured host port and choose an ID. |
+| `context_window` | Yes | — | Model context window in LM Studio (`1`–`2000000`). |
+| `max_tokens` | Yes | — | Pi's output token limit (`1`–`200000`, up to `context_window`). |
+| `cpus` | No | `4` | VM vCPUs (`1`–`32`). |
 | `memory` | No | `8g` | VM memory (`512m`–`32g`). |
 
 `pi-sbx` ignores the legacy `repo=` key. You can delete it from an existing
@@ -39,9 +35,9 @@ checkout at `~/work/app`.
 
 ## Commands
 
-Until `pi-sbx setup` succeeds, every other command exits and asks you to run
-`setup`. `run` also refuses to start until `verify` has passed for the current
-`sbx` version, image digest, port, and policy file.
+Use `pi-sbx help` for command syntax. Sandbox operations require successful
+setup. Both `run` and `attach` require a verification stamp matching the
+current checks, `sbx` version, image digest, host port, and policy file.
 
 ### Setup & verification
 
@@ -55,7 +51,7 @@ Until `pi-sbx setup` succeeds, every other command exits and asks you to run
   `deny-all`, runs `sbx policy reset --force` followed by
   `sbx policy init deny-all`. Warning: reset deletes every local policy rule and
   stops running sandboxes.
-- `pi-sbx build` — Renders the kit into `~/.config/pi-sbx/kit` and runs
+- `pi-sbx build` — Renders the kit into the local state directory and runs
   `sbx kit validate --offline`. Does not start a VM.
 - `pi-sbx verify [--keep]` — Creates a temporary Git repository and probes a
   sandbox cloned from it. Writes `verified.stamp` when every check passes.
@@ -64,11 +60,11 @@ Until `pi-sbx setup` succeeds, every other command exits and asks you to run
 
 ### Sandbox lifecycle
 
-- `pi-sbx` / `pi-sbx run --name NAME` — Uses `git rev-parse --show-toplevel`
+- `pi-sbx` / `pi-sbx run [--name NAME]` — Uses `git rev-parse --show-toplevel`
   from the current directory to find the checkout root. Runs the repository
   guard, then clones the root into a fresh sandbox and starts `pi`. Outside a
   Git checkout, exits before creating a sandbox. Refuses a name that already
-  exists.
+  exists. Omitting `--name` generates one.
 - `pi-sbx attach NAME` — Reuses an existing clone-mode sandbox created by
   `pi-sbx` after re-checking the saved checkout and policy. Run it from any
   directory. Refuses sandboxes created for a different `lmstudio_port`.
@@ -163,18 +159,10 @@ daemon, which drops active proxy connections in other sandboxes.
 
 `sandbox.fuse` and `kit.allowedSources` are left unchanged.
 
-Pi and its subprocesses run in a Linux network namespace with loopback access
-to the LM Studio relay. The pinned guest image provides Bubblewrap. Direct
-network connections and privilege elevation with `sudo` are unavailable
-inside the session. The host port continues to come from `lmstudio_port`.
-
 The `deny-all` preset is also global: it removes the balanced baseline (GitHub,
 package registries, model APIs) for every sandbox on the machine. The LM Studio
 allow rules are scoped with `--sandbox` and removed when the sandbox is deleted,
 so other sandboxes do not gain access to LM Studio.
-
-If a non-`deny-all` preset already exists, `pi-sbx setup` stops. Re-run with
-`--set-preset deny-all` only if deleting all existing local rules is acceptable.
 
 ## Repository layout
 
@@ -196,7 +184,7 @@ Run unit and integration tests (uses a simulated `sbx`, temporary git repos, and
 Node.js for the guest probe when available):
 
 ```bash
-go test ./...
+go test -race ./...
 ```
 
 Run `pi-sbx verify` on the target host to validate real microVM isolation and LM

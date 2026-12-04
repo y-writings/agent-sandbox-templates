@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -51,21 +52,33 @@ func checkCloneWorkspace(raw []byte, repo string) error {
 	}
 	// Duplicate workspace fields make the source ambiguous, even when the
 	// last value happens to match the expected checkout.
+	if _, ok := uniqueInspectFields(raw, false, "workspace", "source_repo_dir", "mount_policy_denied", "detached", "host_mounts"); !ok {
+		return errors.New("sbx inspect reports an ambiguous clone workspace")
+	}
+	return nil
+}
+
+func uniqueInspectFields(raw []byte, exactKeys bool, names ...string) (map[string]json.RawMessage, bool) {
+	if !json.Valid(raw) {
+		return nil, false
+	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
-	_, _ = decoder.Token() // Validated as a JSON object by inspectWorkspace.
-	seen := make(map[string]bool)
+	if token, _ := decoder.Token(); token != json.Delim('{') {
+		return nil, false
+	}
+	fields := make(map[string]json.RawMessage, len(names))
 	for decoder.More() {
 		key, _ := decoder.Token()
 		field := strings.ToLower(key.(string))
-		switch field {
-		case "workspace", "source_repo_dir", "mount_policy_denied", "detached", "host_mounts":
-			if seen[field] {
-				return errors.New("sbx inspect reports an ambiguous clone workspace")
-			}
-			seen[field] = true
+		var value json.RawMessage
+		_ = decoder.Decode(&value)
+		if !slices.Contains(names, field) {
+			continue
 		}
-		var discard json.RawMessage
-		_ = decoder.Decode(&discard)
+		if _, seen := fields[field]; seen || exactKeys && key != field {
+			return nil, false
+		}
+		fields[field] = value
 	}
-	return nil
+	return fields, true
 }

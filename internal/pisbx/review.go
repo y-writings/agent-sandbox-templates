@@ -75,7 +75,7 @@ func (a *app) sync(name, from string) error {
 	}
 	// Git can invoke repository-configured hooks, filters, or merge drivers.
 	// Run it inside the same isolation boundary as the agent.
-	guestGit := append([]string{"exec", name, "--"}, sessionArgs(port, repo, "git", "-C", repo)...)
+	guestGit := guestCommand(name, sessionArgs(port, repo, "git", "-C", repo)...)
 	branch, err := a.sandboxBranch(name, guestGit)
 	if err != nil {
 		return err
@@ -84,7 +84,7 @@ func (a *app) sync(name, from string) error {
 	if err != nil {
 		return err
 	}
-	if _, mergeErr := a.sbxOutput(append(guestGit, "rev-parse", "--verify", "-q", "MERGE_HEAD")...); mergeErr == nil {
+	if a.mergeInProgress(guestGit) {
 		return fmt.Errorf("sandbox %s has a merge in progress. Resume with: pi-sbx attach %s", name, name)
 	}
 	if len(status) != 0 {
@@ -104,13 +104,18 @@ func (a *app) sync(name, from string) error {
 	err = a.sbx(append(guestGit, "-c", "submodule.recurse=false", "merge", "--ff", "--no-edit",
 		"--no-squash", "--commit", "--no-autostash", "--no-overwrite-ignore", tip)...)
 	if err != nil {
-		if _, mergeErr := a.sbxOutput(append(guestGit, "rev-parse", "--verify", "-q", "MERGE_HEAD")...); mergeErr == nil {
+		if a.mergeInProgress(guestGit) {
 			return fmt.Errorf("merge left in sandbox %s. Resolve and commit it with: pi-sbx attach %s: %w", name, name, err)
 		}
 		return fmt.Errorf("could not merge host commit %s in sandbox %s: %w", tip, name, err)
 	}
 	a.info("collect the synchronized branch for review: pi-sbx collect %s --patch", name)
 	return nil
+}
+
+func (a *app) mergeInProgress(guestGit []string) bool {
+	_, err := a.sbxOutput(append(guestGit, "rev-parse", "--verify", "-q", "MERGE_HEAD")...)
+	return err == nil
 }
 
 func (a *app) importCommit(name, approved, into string) error {
@@ -127,11 +132,11 @@ func (a *app) importCommit(name, approved, into string) error {
 	if err != nil {
 		return err
 	}
-	fetched, err := a.gitOutput(repo, "for-each-ref", "--count=1", "--format=%(refname)", "--contains", sha, "refs/remotes/sandbox-"+name+"/")
+	fetched, err := a.refsContain(repo, remoteRefs(sandboxRemote(name)), sha)
 	if err != nil {
 		return err
 	}
-	if len(fetched) == 0 {
+	if !fetched {
 		return fmt.Errorf("%s was not collected from sandbox %s. Run: pi-sbx collect %s --patch", sha, name, name)
 	}
 	if _, err := a.gitOutput(repo, "symbolic-ref", "-q", ref); err == nil {

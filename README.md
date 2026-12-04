@@ -1,5 +1,3 @@
-<!-- markdownlint-configure-file { "MD013": { "tables": false } } -->
-
 # Sandbox templates
 
 Run coding agents inside a Docker Sandboxes (`sbx`) microVM isolated to your
@@ -40,8 +38,8 @@ max_tokens=8192
 
 - `model_id` is auto-filled if LM Studio serves a single model; otherwise set it
   from `curl -s http://127.0.0.1:1234/v1/models`.
-- Keep secrets, datasets, and outputs in a sibling directory outside the Git
-  checkout. You can delete `repo=` from an existing `config.env`.
+- See [configuration and data placement](docs/usage.md#configuration) for all
+  options and guidance on arranging your checkout and local files.
 
 ### 3. Build and verify
 
@@ -101,12 +99,19 @@ The request to Google should fail with a DNS or connection error such as
 
 ### 6. Collect and clean up
 
-After exiting Pi, run these commands from the host terminal.
+After exiting Pi, review the work from the host terminal.
 
 ```bash
-pi-sbx collect task-a         # fetch commits and review diff (never merges)
-pi-sbx rm task-a --preserve   # save preserve/task-a/<branch> and remove sandbox
+pi-sbx collect task-a --base main --patch
+pi-sbx import task-a --sha REVIEWED_SHA --into pr/task-a
+pi-sbx rm task-a --preserve
 ```
+
+Replace `REVIEWED_SHA` with the full SHA printed by `collect` after reviewing
+the patch. Use the pull request's base ref in place of `main` as needed.
+Keep the sandbox until you finish any revisions. See the
+[review workflow](docs/usage.md#review-and-update-a-pull-request-branch) for
+details.
 
 #### Open a Bash shell while Pi is running
 
@@ -121,37 +126,9 @@ Bash runs in the same sandbox VM, outside Pi's Bubblewrap namespace. Use
 `pi-sbx attach NAME` to open Pi in its isolated session. See
 [operator access to the VM](docs/security.md#not-protected).
 
-### 6. Review and import committed changes
-
-```bash
-pi-sbx collect task-a --base main --patch
-pi-sbx import task-a --sha REVIEWED_SHA --into pr/task-a
-```
-
-Replace `REVIEWED_SHA` with the full SHA printed by `collect` after reviewing
-the patch. See [the review workflow](docs/usage.md#review-and-update-a-pull-request-branch)
-for revisions and host-side changes.
-
-## Commands
-
-<!-- prettier-ignore -->
-| Command | Purpose |
-| --- | --- |
-| `pi-sbx setup [--check]` | Configure host `sbx` settings and `deny-all` preset (`--check` only inspects). |
-| `pi-sbx build` | Render the kit to `~/.config/pi-sbx/kit` and validate offline. |
-| `pi-sbx verify [--keep]` | Probe a throwaway VM and write `verified.stamp`. |
-| `pi-sbx [run --name NAME]` | Start a fresh sandbox and enter `pi` (default command). |
-| `pi-sbx attach NAME` | Re-enter an existing sandbox after re-checking policy. |
-| `pi-sbx collect NAME [--base REF] [--since SHA] [--patch]` | Fetch commits and review the branch tip. |
-| `pi-sbx sync NAME --from HOST_BRANCH` | Merge committed host changes into the sandbox branch. |
-| `pi-sbx import NAME --sha SHA --into HOST_BRANCH` | Create or fast-forward a host branch to a reviewed commit. |
-| `pi-sbx stop NAME` | Stop the VM while keeping commits. |
-| `pi-sbx rm NAME [--preserve \| --discard]` | Remove a sandbox (`--preserve` saves a host branch first). |
-| `pi-sbx ls` | List sandboxes and `pi-sbx` records. |
-| `pi-sbx update` | Record the latest `pi-image` digest locally and invalidate the stamp. |
-
 ## Documentation
 
+- Run `pi-sbx help` for command syntax.
 - [Usage & Configuration](docs/usage.md) — `config.env` reference, host `sbx`
   settings changed by `setup`, full command details, repo layout, and testing.
 - [Security & Architecture](docs/security.md) — threat model, isolation

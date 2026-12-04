@@ -30,6 +30,7 @@ func TestInspectWorkspaceClone(t *testing.T) {
 	clone := fmt.Sprintf(`{"name":"redacted","workspace":%s,"source_repo_dir":%s,"auth_mode":"none","network_policy":{"mode":"deny-all"}}`, dir, dir)
 	for _, tt := range []struct{ name, raw, want string }{
 		{"clone", clone, ""},
+		{"case-insensitive workspace", strings.Replace(clone, `"workspace"`, `"WORKSPACE"`, 1), ""},
 		{"direct mount", fmt.Sprintf(`{"workspace":%s}`, dir), "does not report clone mode"},
 		{"unrelated clone field", `{"network_policy":{"mode":"clone"},"clone_path":"/unrelated"}`, "does not report clone mode"},
 		{"missing workspace", fmt.Sprintf(`{"source_repo_dir":%s}`, dir), "does not report clone mode"},
@@ -443,6 +444,7 @@ func TestMCPInventoryStatus(t *testing.T) {
 		configured         bool
 	}{
 		{"disabled", `{"mcp_gateway":false}`, "gateway-disabled", false},
+		{"alternate casing", `{"MCP_GATEWAY":false}`, "guest-env-set-route-unverified", false},
 		{"disabled but configured", `{"mcp_gateway":false}`, "gateway-environment-mismatch", true},
 		{"enabled but unconfigured", `{"mcp_gateway":true,"mcp_mode":"static","mcp_servers":[]}`, "gateway-environment-mismatch", false},
 		{"empty static", `{"mcp_gateway":true,"mcp_mode":"static","mcp_servers":[]}`, "gateway-static-empty", true},

@@ -39,10 +39,8 @@ func (v *verification) sessionProbe(method, target, body string, timeout time.Du
 func (v *verification) runProbe(launcher []string, method, target, body string, timeout time.Duration) (string, error) {
 	ctx, cancel := context.WithTimeout(v.a.ctx, timeout+10*time.Second)
 	defer cancel()
-	probe := *v.a
-	probe.ctx = ctx
 	args := append(launcher, "/usr/bin/node", probeInGuest, method, target, body, strconv.FormatInt(timeout.Milliseconds(), 10))
-	raw, err := probe.sbxOutput(append([]string{"exec", v.name, "--"}, args...)...)
+	raw, err := v.a.withContext(ctx).sbxOutput(guestCommand(v.name, args...)...)
 	return string(raw), err
 }
 
@@ -75,9 +73,7 @@ type policySnapshot struct {
 func (v *verification) blockedLog() (policySnapshot, bool) {
 	ctx, cancel := context.WithTimeout(v.a.ctx, 5*time.Second)
 	defer cancel()
-	audit := *v.a
-	audit.ctx = ctx
-	raw, err := audit.sbxOutput("policy", "log", v.name, "--json", "--limit", "0")
+	raw, err := v.a.withContext(ctx).sbxOutput("policy", "log", v.name, "--json", "--limit", "0")
 	var doc struct{ Blocked, Allowed json.RawMessage }
 	var snapshot policySnapshot
 	if err != nil || json.Unmarshal(raw, &doc) != nil || json.Unmarshal(doc.Blocked, &snapshot.Blocked) != nil {
@@ -111,16 +107,8 @@ func markedRefusal(before, after policySnapshot, target *url.URL) bool {
 	if slices.ContainsFunc(before.Blocked, matches) || slices.ContainsFunc(after.Allowed, matches) {
 		return false
 	}
-	found := false
-	for _, entry := range after.Blocked {
-		if matches(entry) {
-			if found || entry.Count != 1 {
-				return false
-			}
-			found = true
-		}
-	}
-	return found
+	_, ok := singleRefusal(after.Blocked, matches)
+	return ok
 }
 
 // The fresh verification sandbox sends one probe at a time and never starts
@@ -133,18 +121,23 @@ func forwardDefaultRefusal(before, after policySnapshot, target *url.URL) bool {
 		slices.ContainsFunc(after.Allowed, matches) {
 		return false
 	}
-	found := false
-	for _, entry := range after.Blocked {
+	entry, ok := singleRefusal(after.Blocked, matches)
+	return ok && !strings.Contains(entry.Host, "/") && entry.ProxyType == "forward" &&
+		strings.EqualFold(entry.Reason, "no matching allow rule (default deny)")
+}
+
+func singleRefusal(entries []policyLogEntry, matches func(policyLogEntry) bool) (policyLogEntry, bool) {
+	var refusal policyLogEntry
+	for _, entry := range entries {
 		if !matches(entry) {
 			continue
 		}
-		if found || strings.Contains(entry.Host, "/") || entry.Count != 1 || entry.ProxyType != "forward" ||
-			!strings.EqualFold(entry.Reason, "no matching allow rule (default deny)") {
-			return false
+		if refusal.Count != 0 || entry.Count != 1 {
+			return policyLogEntry{}, false
 		}
-		found = true
+		refusal = entry
 	}
-	return found
+	return refusal, refusal.Count == 1
 }
 
 func blockedCount(entries []policyLogEntry, target *url.URL, dns bool) int64 {

@@ -1,7 +1,6 @@
 package pisbx
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -111,15 +110,11 @@ func (a *app) verify(keep bool) (err error) {
 	if v.failed > 0 {
 		return errors.New("verify failed. Run pi-sbx verify again after correcting the failures")
 	}
-	values, err := verifyValues(version, digest, cfg.port)
+	stamp, err := verificationStamp(version, digest, cfg.port)
 	if err != nil {
 		return err
 	}
-	var stamp strings.Builder
-	for _, key := range []string{"verification", "sbx_version", "image", "port", "rules"} {
-		fmt.Fprintf(&stamp, "%s=%s\n", key, values[key])
-	}
-	if err := writeFile(stampPath, []byte(stamp.String())); err != nil {
+	if err := writeFile(stampPath, []byte(stamp)); err != nil {
 		return err
 	}
 	a.info("wrote %s", stampPath)
@@ -159,16 +154,16 @@ func (v *verification) makeRepo() error {
 			return err
 		}
 	}
-	branch, err := v.a.gitOutput(v.repo, "rev-parse", "--abbrev-ref", "HEAD")
+	branch, err := v.hostBranch()
 	if err != nil {
 		return err
 	}
-	v.branch = strings.TrimSpace(string(branch))
+	v.branch = branch
 	return v.a.guardRepo(v.repo)
 }
 
 func (v *verification) guest(args ...string) ([]byte, error) {
-	return v.a.sbxOutput(append([]string{"exec", v.name, "--"}, args...)...)
+	return v.a.sbxOutput(guestCommand(v.name, args...)...)
 }
 
 func (v *verification) guestShell(script string, args ...string) ([]byte, error) {
@@ -184,9 +179,14 @@ func (v *verification) guestTip() (string, error) {
 	return tip, err
 }
 
-func (v *verification) onHostBranch() bool {
+func (v *verification) hostBranch() (string, error) {
 	raw, err := v.a.gitOutput(v.repo, "rev-parse", "--abbrev-ref", "HEAD")
-	return err == nil && strings.TrimSpace(string(raw)) == v.branch
+	return strings.TrimSpace(string(raw)), err
+}
+
+func (v *verification) onHostBranch() bool {
+	branch, err := v.hostBranch()
+	return err == nil && branch == v.branch
 }
 
 func missingFile(path string) bool {
@@ -263,9 +263,7 @@ func (v *verification) checkCredentials() {
 	a.say("credentials and host integration")
 	ctx, cancel := context.WithTimeout(a.ctx, 20*time.Second)
 	defer cancel()
-	probe := *a
-	probe.ctx = ctx
-	raw, err := probe.sbxOutput("exec", v.name, "--", "node", credentialsInGuest, v.repo)
+	raw, err := a.withContext(ctx).sbxOutput(guestCommand(v.name, "node", credentialsInGuest, v.repo)...)
 	var report struct {
 		Offline                             bool
 		SSH, GitHub, MCP, Git, Other, Files string
@@ -310,9 +308,7 @@ func (v *verification) checkCredentials() {
 func (v *verification) checkMCPGateway(configured bool) string {
 	ctx, cancel := context.WithTimeout(v.a.ctx, 5*time.Second)
 	defer cancel()
-	audit := *v.a
-	audit.ctx = ctx
-	raw, err := audit.sbxOutput("inspect", v.name, "--json")
+	raw, err := v.a.withContext(ctx).sbxOutput("inspect", v.name, "--json")
 	if err != nil {
 		return "guest-env-set-route-unverified"
 	}
@@ -321,26 +317,9 @@ func (v *verification) checkMCPGateway(configured bool) string {
 
 func mcpInventoryStatus(raw []byte, configured bool) string {
 	const unknown = "guest-env-set-route-unverified"
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	if !json.Valid(raw) {
+	fields, ok := uniqueInspectFields(raw, true, "mcp_gateway", "mcp_mode", "mcp_servers")
+	if !ok {
 		return unknown
-	}
-	if token, _ := decoder.Token(); token != json.Delim('{') {
-		return unknown
-	}
-	fields := make(map[string]json.RawMessage, 3)
-	for decoder.More() {
-		key, _ := decoder.Token()
-		var value json.RawMessage
-		_ = decoder.Decode(&value)
-		field := strings.ToLower(key.(string))
-		switch field {
-		case "mcp_gateway", "mcp_mode", "mcp_servers":
-			if _, exists := fields[field]; exists || key != field {
-				return unknown
-			}
-			fields[field] = value
-		}
 	}
 	gateway := string(fields["mcp_gateway"])
 	mode := string(fields["mcp_mode"])
@@ -387,11 +366,11 @@ git -c user.name=pi-sbx -c user.email=pi-sbx@localhost commit -qm inside`)...); 
 	}
 	v.check(missingFile(filepath.Join(v.repo, "inside.txt")) && v.onHostBranch(),
 		"commit inside the isolated session left the host worktree and branch unchanged")
-	remote := "sandbox-" + v.name
+	remote := sandboxRemote(v.name)
 	if err := a.git(v.repo, "fetch", remote); err != nil {
 		return err
 	}
-	fetched, err := a.gitOutput(v.repo, "rev-parse", "--verify", "refs/remotes/"+remote+"/verify/inside")
+	fetched, err := a.gitOutput(v.repo, "rev-parse", "--verify", remoteRefs(remote)+"verify/inside")
 	v.check(err == nil && strings.TrimSpace(string(fetched)) == tip, "host can fetch the sandbox commit")
 	if err := a.sbx("stop", v.name); err != nil {
 		return err

@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
@@ -134,8 +133,7 @@ func (a *app) checkAllowList(name, port string) error {
 			return fmt.Errorf("cannot list %s allows: %w", kind, err)
 		}
 		if kind == "network" {
-			rows, ok := policyRows(raw)
-			if !ok || len(rows) != 0 {
+			if !emptyPolicyList(raw) {
 				return fmt.Errorf("cannot prove there are no whole-destination network allows. Output: %s", raw)
 			}
 		} else if !matchesAllowList(raw, port, name != "") {
@@ -143,6 +141,11 @@ func (a *app) checkAllowList(name, port string) error {
 		}
 	}
 	return nil
+}
+
+func emptyPolicyList(raw []byte) bool {
+	rows, ok := policyRows(raw)
+	return ok && len(rows) == 0
 }
 
 func matchesAllowList(raw []byte, port string, requireBoth bool) bool {
@@ -170,9 +173,6 @@ func policyRows(raw []byte) ([]any, bool) {
 	case []any:
 		return value, true
 	case map[string]any:
-		if len(value) < 1 || len(value) > 2 {
-			return nil, false
-		}
 		for key := range value {
 			if key != "rules" && key != "count" {
 				return nil, false
@@ -397,8 +397,7 @@ func (a *app) expectDecision(want string, args ...string) error {
 	raw, err := a.sbxOutput(append(append([]string{"policy", "check"}, args...), "--json")...)
 	if err != nil {
 		// Some sbx versions use exit status 1 for a denied request.
-		var exitErr *exec.ExitError
-		if want != "deny" || !errors.As(err, &exitErr) || exitErr.ExitCode() != 1 {
+		if want != "deny" || !exitOne(err) {
 			return err
 		}
 	}
@@ -446,8 +445,7 @@ func (a *app) checkSandboxPolicy(name, port string) error {
 			if err != nil {
 				return err
 			}
-			rows, ok := policyRows(raw)
-			if !ok || len(rows) != 0 {
+			if !emptyPolicyList(raw) {
 				return fmt.Errorf("cannot rule out a %s allow from %s for sandbox %s. Output: %s", kind, filter[1], name, raw)
 			}
 		}
