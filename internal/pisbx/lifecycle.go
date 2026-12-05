@@ -2,6 +2,7 @@ package pisbx
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -13,7 +14,7 @@ import (
 	"time"
 )
 
-func (a *app) run(args []string) (string, error) {
+func (a *app) run(args []string) (string, []string, error) {
 	name := a.template.newName()
 	switch {
 	case len(args) == 0:
@@ -24,27 +25,34 @@ func (a *app) run(args []string) (string, error) {
 	case len(args) == 2 && args[0] == "--name":
 		name = args[1]
 	default:
-		return "", fmt.Errorf("usage: %s run [--name NAME]", a.template.cli())
+		return "", nil, fmt.Errorf("usage: %s run [--name NAME]", a.template.cli())
 	}
 	if err := checkSandboxName(name); err != nil {
-		return "", err
+		return "", nil, err
 	}
 	raw, err := a.output("git", "rev-parse", "--show-toplevel")
 	if err != nil {
-		return "", fmt.Errorf("run %s from inside a Git repository: %w", a.template.cli(), err)
+		return "", nil, fmt.Errorf("run %s from inside a Git repository: %w", a.template.cli(), err)
 	}
 	repo := strings.TrimSuffix(string(raw), "\n")
 	if !filepath.IsAbs(repo) || strings.ContainsAny(repo, "\r\n\x00") {
-		return "", fmt.Errorf("unsupported Git repository path: %q", repo)
+		return "", nil, fmt.Errorf("unsupported Git repository path: %q", repo)
 	}
 	cfg, digest, err := a.prepareRun(repo)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
-	return name, a.createSandbox(name, repo, cfg, digest)
+	mounts, err := loadWorkspaceMounts(repo)
+	if err != nil {
+		return "", nil, err
+	}
+	if err := a.createSandbox(name, repo, cfg, digest, mounts); err != nil {
+		return "", nil, err
+	}
+	return name, a.agentSessionArgs(cfg.port, repo, mounts), nil
 }
 
-func (a *app) attach(name string) (map[string]string, error) {
+func (a *app) attach(name string) ([]string, error) {
 	record, err := a.sandboxRecord(name)
 	if err != nil {
 		return nil, err
@@ -75,13 +83,20 @@ func (a *app) attach(name string) (map[string]string, error) {
 	if !exists {
 		return nil, fmt.Errorf("sandbox %s is not in sbx ls", name)
 	}
-	if _, err := a.inspectWorkspace(name, record["repo"]); err != nil {
+	mounts, err := recordedMounts(record)
+	if err != nil {
+		return nil, fmt.Errorf("sandbox %s has invalid recorded mounts: %w", name, err)
+	}
+	if _, err := a.inspectWorkspace(name, record["repo"], mounts); err != nil {
 		return nil, fmt.Errorf("refusing to attach to sandbox %s: %w", name, err)
 	}
 	if err := a.applyPolicy(name, cfg.port); err != nil {
 		return nil, err
 	}
-	return record, a.checkSandboxPolicy(name, cfg.port)
+	if err := a.checkSandboxPolicy(name, cfg.port); err != nil {
+		return nil, err
+	}
+	return a.agentSessionArgs(cfg.port, record["repo"], mounts), nil
 }
 
 func (a *app) prepareRun(repo string) (config, string, error) {
@@ -140,7 +155,7 @@ func (a *app) sandboxRecord(name string) (map[string]string, error) {
 	return record, nil
 }
 
-func (a *app) createSandbox(name, repo string, cfg config, digest string) error {
+func (a *app) createSandbox(name, repo string, cfg config, digest string, mounts []workspaceMount) error {
 	exists, err := a.sandboxExists(name)
 	if err != nil {
 		return err
@@ -149,20 +164,24 @@ func (a *app) createSandbox(name, repo string, cfg config, digest string) error 
 		return fmt.Errorf("sandbox %s already exists. Reuse it with: %s attach %s", name, a.template.cli(), name)
 	}
 	a.say("creating sandbox %s in clone mode", name)
-	if err := a.sbx("create", "--clone", "--name", name,
+	args := []string{"create", "--clone", "--name", name,
 		"--cpus", strconv.Itoa(cfg.cpus), "--memory", cfg.memory, "--skills", "off", "--static-mcp", "none",
-		filepath.Join(a.home, "kit"), repo); err != nil {
+		filepath.Join(a.home, "kit"), repo}
+	for _, mount := range mounts {
+		args = append(args, mount.sbxArg())
+	}
+	if err := a.sbx(args...); err != nil {
 		return fmt.Errorf("sbx create failed: %w", err)
 	}
-	if err := a.configureSandbox(name, repo, cfg, digest); err != nil {
+	if err := a.configureSandbox(name, repo, cfg, digest, mounts); err != nil {
 		return errors.Join(err, a.cleanupSandbox(name))
 	}
 	a.info("sandbox %s is ready", name)
 	return nil
 }
 
-func (a *app) configureSandbox(name, repo string, cfg config, digest string) error {
-	if _, err := a.inspectWorkspace(name, repo); err != nil {
+func (a *app) configureSandbox(name, repo string, cfg config, digest string, mounts []workspaceMount) error {
+	if _, err := a.inspectWorkspace(name, repo, mounts); err != nil {
 		return fmt.Errorf("refusing to start sandbox %s: %w", name, err)
 	}
 	if err := a.applyPolicy(name, cfg.port); err != nil {
@@ -182,6 +201,13 @@ func (a *app) configureSandbox(name, repo string, cfg config, digest string) err
 			return err
 		}
 		record += "kit=" + kit + "\n"
+	}
+	if len(mounts) > 0 {
+		encoded, err := json.Marshal(mounts)
+		if err != nil {
+			return err
+		}
+		record += "mounts=" + string(encoded) + "\n"
 	}
 	return writeFile(path, []byte(record))
 }

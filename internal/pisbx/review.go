@@ -65,7 +65,11 @@ func (a *app) sync(name, from string) error {
 	}
 	defer session.Close()
 
-	if _, err := a.inspectWorkspace(name, repo); err != nil {
+	mounts, err := recordedMounts(record)
+	if err != nil {
+		return fmt.Errorf("sandbox %s has invalid recorded mounts: %w", name, err)
+	}
+	if _, err := a.inspectWorkspace(name, repo, mounts); err != nil {
 		return fmt.Errorf("refusing to sync sandbox %s: %w", name, err)
 	}
 	for _, check := range []func() error{a.checkHostSettings, a.checkPreset, func() error { return a.checkSandboxPolicy(name, port) }} {

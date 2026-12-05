@@ -61,11 +61,34 @@ function relay(port) {
   });
 }
 
-function inside(repo, directory, command) {
+function within(parent, child) {
+  return child === parent || child.startsWith(parent + "/");
+}
+
+function workspaceBinds(repo, mounts) {
+  if (!Array.isArray(mounts)) throw new Error("expected a list of external mounts");
+  const targets = [];
+  const args = [];
+  for (const { target, mode } of mounts) {
+    if (typeof target !== "string" || !target.startsWith("/mnt/") ||
+        target.split("/").slice(1).some((part) => !part || part === "." || part === "..") ||
+        /[:\p{Cc}]/u.test(target) || (mode !== "ro" && mode !== "rw") ||
+        [repo, ...targets].some((dir) => within(dir, target) || within(target, dir))) {
+      throw new Error(`invalid external mount at ${JSON.stringify(target)}`);
+    }
+    if (!fs.lstatSync(target, { throwIfNoEntry: false })?.isDirectory() || fs.realpathSync(target) !== target) {
+      throw new Error(`external mount is not a directory at ${JSON.stringify(target)}`);
+    }
+    targets.push(target);
+    args.push(mode === "ro" ? "--ro-bind" : "--bind", target, target);
+  }
+  return args;
+}
+
+function inside(repo, directory, mounts, command) {
   // Never let a workspace bind replace system binaries or a private mount.
   const system = ["/usr", "/etc", "/opt", "/bin", "/sbin", "/lib", "/lib64"];
   const reserved = [...system, "/run", "/proc", "/dev", "/sys"];
-  const within = (parent, child) => child === parent || child.startsWith(parent + "/");
   if (!path.isAbsolute(repo) || repo === "/" || fs.realpathSync(repo) !== repo ||
       !fs.lstatSync(path.join(repo, ".git")).isDirectory() ||
       reserved.some((dir) => within(repo, dir) || within(dir, repo)) ||
@@ -90,6 +113,7 @@ function inside(repo, directory, command) {
     "--bind", home, home, "--bind", repo, repo,
     "--ro-bind", "/run/sandbox/source", "/run/sandbox/source",
     "--ro-bind", path.join(directory, "lmstudio.sock"), socketPath,
+    ...workspaceBinds(repo, mounts),
     "--chdir", repo, "--clearenv",
   );
   for (const [key, value] of Object.entries(process.env)) {
@@ -135,6 +159,11 @@ async function runInside(outerNet, command) {
 
 async function main([port, repo, ...command]) {
   if (port === "--inside") return runInside(repo, command);
+  let mounts = [];
+  if (command[0] === "--mounts") {
+    mounts = JSON.parse(command[1]);
+    command = command.slice(2);
+  }
   if (!/^[1-9][0-9]{0,4}$/.test(port) || Number(port) > 65535 || !command.length) {
     throw new Error("invalid session arguments");
   }
@@ -142,7 +171,7 @@ async function main([port, repo, ...command]) {
   const server = relay(Number(port));
   try {
     await listen(server, path.join(directory, "lmstudio.sock"));
-    return await run("/usr/bin/bwrap", inside(repo, directory, command));
+    return await run("/usr/bin/bwrap", inside(repo, directory, mounts, command));
   } finally {
     server.close();
     server.closeAllConnections();
@@ -159,4 +188,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { relay };
+module.exports = { relay, workspaceBinds };

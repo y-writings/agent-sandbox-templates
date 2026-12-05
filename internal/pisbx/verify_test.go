@@ -49,7 +49,7 @@ func TestInspectWorkspaceClone(t *testing.T) {
 				fmt.Fprintln(stdout, tt.raw)
 				return nil
 			}
-			_, err := a.inspectWorkspace("redacted", repo)
+			_, err := a.inspectWorkspace("redacted", repo, nil)
 			if tt.want != "" {
 				requireError(t, err, tt.want)
 			} else if err != nil {
