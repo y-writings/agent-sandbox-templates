@@ -24,6 +24,7 @@ const fakeVersion = "sbx version v0.54.1 test"
 type fakeSBX struct {
 	calls                       [][]string
 	sandboxes                   map[string]string
+	workspaces                  map[string][]string
 	deniedChat, driftedBrowser  bool
 	allowExtra, malformedPolicy bool
 	badStatus, dirty, badKit    bool
@@ -47,7 +48,7 @@ func newTestApp(t *testing.T) (*app, *fakeSBX, *bytes.Buffer) {
 	t.Setenv("GIT_AUTHOR_EMAIL", "test@localhost")
 	t.Setenv("GIT_COMMITTER_NAME", "test")
 	t.Setenv("GIT_COMMITTER_EMAIL", "test@localhost")
-	fake := &fakeSBX{sandboxes: make(map[string]string)}
+	fake := &fakeSBX{sandboxes: make(map[string]string), workspaces: make(map[string][]string)}
 	var output bytes.Buffer
 	a := &app{ctx: context.Background(), template: piTemplate, home: home, out: &output, err: &output, runCommand: fake.run}
 	return a, fake, &output
@@ -103,7 +104,9 @@ func (s *fakeSBX) run(ctx context.Context, stdin io.Reader, out, stderr io.Write
 		if index < 0 {
 			return errors.New("create missing name")
 		}
-		sandbox, host := args[index+1], args[len(args)-1]
+		workspaces := args[slices.Index(args, "--static-mcp")+3:]
+		sandbox, host := args[index+1], workspaces[0]
+		s.workspaces[sandbox] = slices.Clone(workspaces)
 		s.inspectRepo = host
 		s.sandboxes[sandbox] = ""
 		if s.simulateVM {
@@ -116,12 +119,26 @@ func (s *fakeSBX) run(ctx context.Context, stdin io.Reader, out, stderr io.Write
 		}
 	case "rm":
 		delete(s.sandboxes, args[len(args)-1])
+		delete(s.workspaces, args[len(args)-1])
 	case "ls":
 		for sandbox := range s.sandboxes {
 			fmt.Fprintln(out, sandbox)
 		}
 	case "inspect":
-		view := map[string]any{"workspace": s.inspectRepo, "cpus": 2, "memory": "2g", "auth_mode": "none"}
+		repo := s.inspectRepo
+		view := map[string]any{"cpus": 2, "memory": "2g", "auth_mode": "none"}
+		if paths := s.workspaces[args[1]]; len(paths) > 0 {
+			repo = paths[0]
+			var mounts []map[string]any
+			for _, value := range paths[1:] {
+				parts := strings.Split(value, ":")
+				mounts = append(mounts, map[string]any{
+					"dir": parts[0], "target": parts[1], "read_only": len(parts) == 3 && parts[2] == "ro",
+				})
+			}
+			view["additional_workspaces"] = mounts
+		}
+		view["workspace"] = repo
 		view["mcp_gateway"] = s.gatewayConfigured
 		if s.gatewayConfigured {
 			view["mcp_mode"] = "static"
@@ -131,7 +148,7 @@ func (s *fakeSBX) run(ctx context.Context, stdin io.Reader, out, stderr io.Write
 			}
 		}
 		if !s.directInspect {
-			view["source_repo_dir"] = s.inspectRepo
+			view["source_repo_dir"] = repo
 		}
 		return json.NewEncoder(out).Encode(view)
 	case "exec":

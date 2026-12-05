@@ -95,7 +95,7 @@ func (a *app) verify(keep bool) (err error) {
 		a.warn("%v", modelErr)
 	}
 
-	if err := a.createSandbox(v.name, v.repo, cfg, digest); err != nil {
+	if err := a.createSandbox(v.name, v.repo, cfg, digest, nil); err != nil {
 		v.check(false, "sandbox created and policy accepted")
 		return err
 	}
@@ -242,7 +242,7 @@ touch /run/sandbox/source/.git/pi-sbx-write-test 2>&1 || true`)
 	raw, err = v.guest("mount")
 	v.check(err == nil && !strings.Contains(string(raw), "docker.sock"), "no docker.sock mount inside the sandbox")
 
-	data, inspectErr := a.inspectWorkspace(v.name, v.repo)
+	data, inspectErr := a.inspectWorkspace(v.name, v.repo, nil)
 	v.check(inspectErr == nil, "inspect reports clone mode")
 	if inspectErr != nil {
 		a.warn("%v", inspectErr)
@@ -346,7 +346,7 @@ func (v *verification) checkMCPGateway(configured bool) string {
 
 func mcpInventoryStatus(raw []byte, configured bool) string {
 	const unknown = "guest-env-set-route-unverified"
-	fields, ok := uniqueInspectFields(raw, true, "mcp_gateway", "mcp_mode", "mcp_servers")
+	fields, ok := uniqueJSONFields(raw, true, "mcp_gateway", "mcp_mode", "mcp_servers")
 	if !ok {
 		return unknown
 	}

@@ -32,8 +32,9 @@ const help = `{cli} — run {agent} inside Docker Sandboxes, talking only to hos
 Run setup before sandbox operations. The config.env file lives in
 ${home}, $XDG_CONFIG_HOME/{cli}, or ~/.config/{cli}, in that order.
 
-{cli} run uses the Git checkout containing the working directory.
-{cli} attach uses the checkout recorded when the sandbox was created.
+{cli} run uses the Git checkout containing the working directory and its
+optional .git/sbx-mounts.json. {cli} attach uses the checkout and mounts
+recorded when the sandbox was created.
 `
 
 type commandRunner func(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer, name string, args ...string) error
@@ -109,19 +110,16 @@ func (a *app) execute(args []string) error {
 	switch command {
 	case "run", "attach":
 		var name string
-		var record map[string]string
+		var launch []string
 		var session *os.File
 		err := a.withLock(func() error {
 			var err error
 			if command == "run" {
-				name, err = a.run(args)
-				if err == nil && a.terminal {
-					record, err = a.sandboxRecord(name)
-				}
+				name, launch, err = a.run(args)
 			} else {
 				name, err = a.oneName("attach", args)
 				if err == nil {
-					record, err = a.attach(name)
+					launch, err = a.attach(name)
 				}
 			}
 			if err == nil && a.terminal {
@@ -137,7 +135,7 @@ func (a *app) execute(args []string) error {
 		}
 		defer session.Close()
 		a.say("starting %s in %s", a.template.displayName, name)
-		return a.sbx(append([]string{"exec", "-it", name, "--"}, sessionArgs(record["port"], record["repo"], a.template.launchArgs()...)...)...)
+		return a.sbx(append([]string{"exec", "-it", name, "--"}, launch...)...)
 	case "collect", "sync", "import":
 		return a.reviewCommand(command, args)
 	case "stop":

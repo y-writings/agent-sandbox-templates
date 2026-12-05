@@ -15,8 +15,9 @@
 None of these files are committed to git.
 
 `config.env` is parsed strictly as `key=value` (not sourced as a shell script).
-Unknown keys are rejected so local config cannot add hosts, mounts, published
-ports, or run modes. See [`config.env.example`](../config.env.example).
+Unknown keys are rejected. See [`config.env.example`](../config.env.example)
+for supported settings and [External workspaces](#external-workspaces) for
+checkout-specific mounts.
 
 <!-- prettier-ignore -->
 | Key | Required | Default | Description |
@@ -32,6 +33,45 @@ ports, or run modes. See [`config.env.example`](../config.env.example).
 `config.env`. Keep secrets, datasets, inputs, outputs, and model files in a
 sibling directory outside the Git checkout, such as `~/work/app-data` for a
 checkout at `~/work/app`.
+
+### External workspaces
+
+With Docker Sandboxes v0.55.0 or later, `pi-sbx` and `opencode-sbx` can share
+host directories alongside the Git clone. Create `.git/sbx-mounts.json` from
+the checkout root on the host. Both CLIs use the same local file for that
+checkout. For example:
+
+```json
+[
+  {
+    "source": "/home/user/project-reference",
+    "target": "/mnt/reference",
+    "mode": "ro"
+  },
+  {
+    "source": "/home/user/project-output",
+    "target": "/mnt/output",
+    "mode": "rw"
+  }
+]
+```
+
+Use absolute paths to existing directories outside the checkout. Targets must
+be clean absolute paths under `/mnt/` and must not overlap each other or the
+clone. Paths may contain spaces. Use `ro` for read-only reference material and
+`rw` for editable material. Writes and deletions through a writable mount
+apply directly to the original host files. Share only directories whose
+contents you want the agent to access. A missing file or an empty array
+shares no external workspaces.
+
+After upgrading the CLI, run its `verify` command to rebuild the kit and
+refresh the verification stamp.
+
+Run `pi-sbx run` or `opencode-sbx run` inside the checkout to apply the file.
+`attach NAME` can run from any directory and uses the mounts saved when `NAME`
+was created. To apply mount changes, edit the file and create a fresh sandbox
+from that checkout with `run`. To end an old sandbox's access, collect its
+commits and remove the sandbox using the corresponding CLI.
 
 ## Commands
 
@@ -66,8 +106,8 @@ current checks, `sbx` version, image digest, host port, and policy file.
   Git checkout, exits before creating a sandbox. Refuses a name that already
   exists. Omitting `--name` generates one.
 - `pi-sbx attach NAME` — Reuses an existing clone-mode sandbox created by
-  `pi-sbx` after re-checking the saved checkout and policy. Run it from any
-  directory. Refuses sandboxes created for a different `lmstudio_port`.
+  `pi-sbx` after re-checking the saved checkout, mounts, and policy. Run it from
+  any directory. Refuses sandboxes created for a different `lmstudio_port`.
   For a sandbox created before isolated sessions were introduced, collect its
   commits and create a fresh sandbox.
 - `pi-sbx collect NAME [--base REF] [--since SHA] [--patch]` — Fetches sandbox
@@ -189,5 +229,17 @@ Node.js for the guest probe when available):
 go test -race ./...
 ```
 
-Run `pi-sbx verify` on the target host to validate real microVM isolation and LM
-Studio connectivity.
+Run `pi-sbx verify` and `opencode-sbx verify` on the target host to validate
+real microVM isolation, the read-only clone source, and LM Studio connectivity.
+
+To check external workspaces on that host, create two test checkouts with
+different mount configs and one with no config. Put a test file in each source
+directory. For each CLI, start a sandbox from the first checkout and use the
+agent's shell tool to read the reference and output files, attempt to write to
+the reference directory, and write a new file into the output directory. The
+reference write should fail and the new output file should appear on the host.
+Exit the session, attach from the second checkout, and repeat the reads with
+the original sandbox name. A fresh sandbox from the second checkout should
+only see its configured directories. The unconfigured checkout should have no
+external mounts. Use the agent session for these checks so they exercise the
+same Bubblewrap namespace as Pi and OpenCode.

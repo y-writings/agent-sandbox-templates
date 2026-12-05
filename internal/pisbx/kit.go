@@ -35,6 +35,20 @@ func sessionArgs(port, repo string, command ...string) []string {
 	return append([]string{"/usr/bin/node", sessionInGuest, port, repo}, command...)
 }
 
+func (a *app) agentSessionArgs(port, repo string, mounts []workspaceMount) []string {
+	command := a.template.launchArgs()
+	if len(mounts) > 0 {
+		guestMounts := make([]sessionMount, len(mounts))
+		for i, mount := range mounts {
+			guestMounts[i] = mount.sessionMount
+		}
+		// sessionMount consists only of strings, which json.Marshal always encodes.
+		encoded, _ := json.Marshal(guestMounts)
+		command = append([]string{"--mounts", string(encoded)}, command...)
+	}
+	return sessionArgs(port, repo, command...)
+}
+
 func (t agentTemplate) renderKit(cfg config, digest string) (map[string][]byte, error) {
 	kitSource := t.source() + "/kit"
 	spec, err := assets.Files.ReadFile(kitSource + "/spec.yaml")

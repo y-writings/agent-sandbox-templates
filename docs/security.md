@@ -14,8 +14,8 @@ approval` prompt:
 
 - **Host filesystem & git isolation**: The agent works in a clone. The host
   checkout is mounted read-only at `/run/sandbox/source`. Writes cannot land in
-  the host worktree or host `.git`, and files outside the git root are not
-  mounted.
+  the host worktree or host `.git` through that mount. External directories are
+  available only through [explicit checkout mounts](usage.md#external-workspaces).
 - **No host Docker or MCP access from Pi**: The host Docker socket is not
   mounted. `sbx create` passes `--static-mcp none` to keep the registered
   server set empty. Pi and its child processes run in a loopback-only network
@@ -53,6 +53,10 @@ approval` prompt:
   escaping or Docker-socket symlinks, credential-shaped text in `.git/config`
   and `.gitmodules`, and secret-like names in git history—but it does not scan
   arbitrary file contents under harmless names.
+- **Explicitly shared directories**: The agent can read configured external
+  directories and modify the original host files in `rw` mounts. The repository
+  secret guard scans the checkout. Choose external sources whose contents you
+  intend to share.
 - **Worktrees and submodules**: Linked worktrees are refused because their
   `.git` file points outside the mount. Submodule contents are not isolated into
   separate sandboxes, and `.gitmodules` is readable.
