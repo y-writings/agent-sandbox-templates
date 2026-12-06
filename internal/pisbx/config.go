@@ -271,11 +271,18 @@ func readRecord(path string) (map[string]string, error) {
 		return nil, err
 	}
 	record := make(map[string]string)
-	for _, line := range strings.Split(string(raw), "\n") {
-		key, value, ok := strings.Cut(line, "=")
-		if _, exists := record[key]; ok && !exists {
-			record[key] = value
+	for i, line := range strings.Split(string(raw), "\n") {
+		if line == "" {
+			continue
 		}
+		key, value, ok := strings.Cut(line, "=")
+		if !ok || key == "" {
+			return nil, fmt.Errorf("%s:%d: expected key=value", path, i+1)
+		}
+		if _, exists := record[key]; exists {
+			return nil, fmt.Errorf("%s:%d: duplicate key %q; keep one value", path, i+1, key)
+		}
+		record[key] = value
 	}
 	return record, nil
 }
