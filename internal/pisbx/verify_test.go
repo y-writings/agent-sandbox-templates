@@ -1,6 +1,7 @@
 package pisbx
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -156,6 +157,20 @@ func TestMarkedRefusal(t *testing.T) {
 	}
 }
 
+func guestStdout(t *testing.T, node, script string, env []string, args ...string) (string, error) {
+	t.Helper()
+	cmd := exec.Command(node, append([]string{script}, args...)...)
+	cmd.Env = env
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	if err != nil {
+		return stdout.String(), fmt.Errorf("%w\nstderr:\n%s", err, stderr.String())
+	}
+	return stdout.String(), nil
+}
+
 func copyGuestScript(t *testing.T, file string) (node, script string) {
 	t.Helper()
 	node, err := exec.LookPath("node")
@@ -209,10 +224,10 @@ func TestGuestProbeReportsFailedProxyTunnel(t *testing.T) {
 		http.Error(w, "Blocked by network policy: domain api.github.invalid:443", http.StatusForbidden)
 	}))
 	t.Cleanup(proxy.Close)
-	cmd := exec.Command(node, script, "GET", "https://api.github.invalid/user", "", "5000")
-	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "NODE_USE_ENV_PROXY=1", "HTTPS_PROXY=" + proxy.URL, "GH_TOKEN=synthetic-test-value"}
-	output, err := cmd.CombinedOutput()
-	if err != nil || strings.TrimSpace(string(output)) != "error=proxy-tunnel" {
+	output, err := guestStdout(t, node, script, []string{
+		"PATH=" + os.Getenv("PATH"), "NODE_USE_ENV_PROXY=1", "HTTPS_PROXY=" + proxy.URL, "GH_TOKEN=synthetic-test-value",
+	}, "GET", "https://api.github.invalid/user", "", "5000")
+	if err != nil || strings.TrimSpace(output) != "error=proxy-tunnel" {
 		t.Fatalf("guest proxy probe: %q, %v", output, err)
 	}
 }
@@ -229,10 +244,10 @@ func TestGuestProbeSendsRequestToPort22(t *testing.T) {
 		http.Error(w, "Blocked by local rule for sandbox-probe.invalid:22", http.StatusForbidden)
 	}))
 	t.Cleanup(proxy.Close)
-	cmd := exec.Command(node, script, "TCP", "http://sandbox-probe.invalid:22/", "", "5000")
-	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "NODE_USE_ENV_PROXY=1", "HTTP_PROXY=" + proxy.URL}
-	output, err := cmd.CombinedOutput()
-	if err != nil || !strings.HasPrefix(string(output), "status=403\nBlocked by local rule") {
+	output, err := guestStdout(t, node, script, []string{
+		"PATH=" + os.Getenv("PATH"), "NODE_USE_ENV_PROXY=1", "HTTP_PROXY=" + proxy.URL,
+	}, "TCP", "http://sandbox-probe.invalid:22/", "", "5000")
+	if err != nil || !strings.HasPrefix(output, "status=403\nBlocked by local rule") {
 		t.Fatalf("guest port 22 probe: %q, %v", output, err)
 	}
 }

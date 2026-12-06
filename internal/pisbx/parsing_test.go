@@ -328,6 +328,18 @@ func TestRegistryDigestRequiresValidIndex(t *testing.T) {
 	}
 }
 
+func TestEnvProxyProbeStatusIsStdout(t *testing.T) {
+	raw, err := os.ReadFile("verify_test.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, fn := range strings.Split(string(raw), "\nfunc ") {
+		if strings.Contains(fn, "NODE_USE_ENV_PROXY") && strings.Contains(fn, "CombinedOutput") {
+			t.Fatal("guest probe status is stdout only; use guestStdout. Node writes EnvHttpProxyAgent warnings to stderr, and CombinedOutput folds them into the status line.")
+		}
+	}
+}
+
 func TestLaunchFromClosedTTYRequiresTerminal(t *testing.T) {
 	file, err := os.Open(os.DevNull)
 	if err != nil {
