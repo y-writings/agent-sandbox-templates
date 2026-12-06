@@ -795,6 +795,39 @@ func TestVerifyStampAndSandboxCleanup(t *testing.T) {
 	}
 }
 
+func TestStateRecordRejectsAmbiguousLines(t *testing.T) {
+	a, _, _ := newTestApp(t)
+	putConfig(t, a, "1234")
+	putVerified(t, a, "1234")
+	digest, err := a.readDigest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := a.loadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.requireVerified(fakeVersion, digest, cfg); err != nil {
+		t.Fatal(err)
+	}
+	stamp := filepath.Join(a.home, "verified.stamp")
+	raw, err := os.ReadFile(stamp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	putFile(t, stamp, string(raw)+"verification=2\n")
+	requireError(t, a.requireVerified(fakeVersion, digest, cfg), `duplicate key "verification"`)
+
+	repo := makeTestRepo(t)
+	putFile(t, a.statePath("same"), "mode=clone\nmode=clone\nrepo="+repo+"\nport=1234\nsession=loopback\n")
+	_, err = a.sandboxRecord("same")
+	requireError(t, err, `duplicate key "mode"`)
+
+	putFile(t, a.statePath("bad"), "mode=clone\nrepo\n")
+	_, err = a.sandboxRecord("bad")
+	requireError(t, err, "expected key=value")
+}
+
 func TestVerifyConfiguredGateway(t *testing.T) {
 	for _, tc := range []struct {
 		name, diagnostic string
