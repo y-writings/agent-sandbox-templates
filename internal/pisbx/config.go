@@ -212,8 +212,12 @@ func (a *app) verifyValues(version, digest string, cfg config) ([]verificationFi
 	if err != nil {
 		return nil, err
 	}
+	checks, err := verificationID()
+	if err != nil {
+		return nil, err
+	}
 	fields := []verificationField{
-		{"verification", "5"},
+		{"verification", checks},
 		{"sbx_version", version},
 		{"image", digest},
 		{"port", cfg.port},
