@@ -338,3 +338,60 @@ func TestLaunchFromClosedTTYRequiresTerminal(t *testing.T) {
 		t.Fatal("accepted a non-terminal character device")
 	}
 }
+
+func readVerificationSourceFromDisk(name string) ([]byte, error) {
+	if strings.HasPrefix(name, sharedGuest) {
+		return os.ReadFile(filepath.Join("..", "..", filepath.FromSlash(name)))
+	}
+	return os.ReadFile(name)
+}
+
+func TestVerificationStampMatchesCheckSources(t *testing.T) {
+	required := []string{
+		"probe.go",
+		"verify.go",
+		sharedGuest + "pi-sbx-credentials.js",
+		sharedGuest + "pi-sbx-probe.js",
+		sharedGuest + "pi-sbx-session.js",
+	}
+	gotNames := slices.Clone(verificationSourceNames())
+	wantNames := slices.Clone(required)
+	slices.Sort(gotNames)
+	slices.Sort(wantNames)
+	if !slices.Equal(gotNames, wantNames) {
+		t.Fatalf("verification sources = %q, want %q. Hash these files instead of hand-bumping the verification counter.", verificationSourceNames(), required)
+	}
+	disk, err := hashVerificationSources(readVerificationSourceFromDisk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed, err := hashVerificationSources(func(name string) ([]byte, error) {
+		data, err := readVerificationSourceFromDisk(name)
+		if err != nil || name != "probe.go" {
+			return data, err
+		}
+		data = append([]byte(nil), data...)
+		data[0] ^= 0xff
+		return data, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if changed == disk {
+		t.Fatal("verification hash did not change when probe.go changed")
+	}
+	a, _, _ := newTestApp(t)
+	fields, err := a.verifyValues(fakeVersion, "sha256:"+strings.Repeat("a", 64), config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stamp string
+	for _, field := range fields {
+		if field.key == "verification" {
+			stamp = field.value
+		}
+	}
+	if stamp != disk {
+		t.Fatalf("verification stamp is %q, want %s, the hash of probe.go, verify.go, and shared/guest scripts. Do not hand-bump a counter: 180929a through 57c588d kept verification=2 while those files changed.", stamp, disk)
+	}
+}
