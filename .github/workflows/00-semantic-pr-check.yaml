@@ -7,28 +7,14 @@ on:
       - edited
       - synchronize
 permissions:
-  pull-requests: read
+  contents: read
 jobs:
   semantic-pr:
     runs-on: ubuntu-latest
     steps:
-      - uses: amannn/action-semantic-pull-request@48f256284bd46cdaab1048c3721360e808335d50 # v6.1.1
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - uses: y-writings/pr-title-action@a0e3ef247cea6dbbeb96b52ced711e5aede9bbfb
         with:
-          types: |
-            build
-            chore
-            ci
-            docs
-            feat
-            fix
-            perf
-            refactor
-            revert
-            style
-            test
-          subjectPattern: ^(?!.*\.$).+
+          config-path: .github/pr-title.json
   skill-revision:
     if: github.event.repository.visibility == 'public' && vars.SKILL_REVISION_REQUIRED == 'true'
     permissions: {}
