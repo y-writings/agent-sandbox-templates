@@ -10,7 +10,7 @@ jobs:
   approve:
     name: Approve pull request
     if: >-
-      github.event.issue.pull_request && github.event.issue.state == 'open' && github.event.comment.user.login == 'y-writings' && github.event.comment.body == 'approve'
+      github.event_name == 'issue_comment' && github.event.action == 'created' && github.event.issue.pull_request && github.event.issue.state == 'open' && github.event.comment.user.id == 96107941 && github.event.comment.body == 'approve'
     runs-on: ubuntu-latest
     steps:
       - name: Create approver GitHub App token
