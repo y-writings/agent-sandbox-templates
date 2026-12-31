@@ -64,15 +64,20 @@ for (const step of workflow.jobs.approve.steps.slice(1)) {
 }
 
 const entire = parse(readFileSync(".github/workflows/00-entire-checkpoint-collection.yaml", "utf8"));
-for (const job of [workflow.jobs["approve-docs-and-config"], entire.jobs["update-pr-body"]]) {
-  const guard = new Parser(new Lexer(job.if).lex().tokens, ["github"], []).parse();
+const docs = workflow.jobs["approve-docs-and-config"];
+for (const job of [docs, entire.jobs["update-pr-body"]]) {
+  const guard = new Parser(new Lexer(job.if).lex().tokens, ["github", "vars"], []).parse();
   for (const [head, expected] of [["owner/repo", true], ["fork/repo", false], [null, false]]) {
     const github = {
       repository: "owner/repo",
       event_name: "pull_request",
       event: { pull_request: { head: { repo: head && { full_name: head } } } },
     };
-    const context = JSON.parse(JSON.stringify({ github }), data.reviver);
-    assert.equal(new Evaluator(guard, context).evaluate().coerceString(), String(expected));
+    for (const appId of ["123", "", undefined]) {
+      const vars = { PR_APPROVER_APP_ID: appId };
+      const context = JSON.parse(JSON.stringify({ github, vars }), data.reviver);
+      const eligible = expected && (job !== docs || Boolean(appId));
+      assert.equal(new Evaluator(guard, context).evaluate().coerceString(), String(eligible));
+    }
   }
 }

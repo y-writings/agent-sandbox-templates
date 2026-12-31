@@ -52,7 +52,7 @@ jobs:
   approve-docs-and-config:
     name: Approve documentation or config pull request
     if: >-
-      github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+      github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.PR_APPROVER_APP_ID != ''
     runs-on: ubuntu-latest
     permissions:
       contents: read
