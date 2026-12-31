@@ -34,7 +34,7 @@ jobs:
           token: ${{ steps.pr-creator-token.outputs.token }}
       - name: Create weekly CalVer tag through GitHub API
         id: calver-tag
-        uses: y-writings/calver-beacon-action@5c556d48d005deb28080da1ad82b712d75a9dddb # v2026.06.15
+        uses: yororaji/calver-beacon-action@5c556d48d005deb28080da1ad82b712d75a9dddb # v2026.06.15
         with:
           calver_date: ${{ inputs.calver_date }}
           tag_prefix: weekly-
@@ -90,7 +90,7 @@ jobs:
           private-key: ${{ secrets.PR_APPROVER_APP_PRIVATE_KEY }}
       - name: Verify, approve, and enable auto-merge for changelog pull request
         if: ${{ steps.changelog-pull-request.outputs.pull-request-number != '' }}
-        uses: y-writings/pr-seal-action@def2623a8f12edd497ce0108c348bc2f01e39be1 # v0.1.1
+        uses: yororaji/pr-seal-action@def2623a8f12edd497ce0108c348bc2f01e39be1 # v0.1.1
         with:
           repository: ${{ github.repository }}
           pull-request-number: ${{ steps.changelog-pull-request.outputs.pull-request-number }}

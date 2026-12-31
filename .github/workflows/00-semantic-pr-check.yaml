@@ -12,7 +12,7 @@ jobs:
   semantic-pr:
     runs-on: ubuntu-latest
     steps:
-      - uses: y-writings/pr-title-action@a0e3ef247cea6dbbeb96b52ced711e5aede9bbfb
+      - uses: yororaji/pr-title-action@a0e3ef247cea6dbbeb96b52ced711e5aede9bbfb
         with:
           config-path: .github/pr-title.json
   skill-revision:

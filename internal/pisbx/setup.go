@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	assets "github.com/y-writings/agent-sandbox-templates"
+	assets "github.com/yororaji/agent-sandbox-templates"
 )
 
 var hostSettings = []struct {

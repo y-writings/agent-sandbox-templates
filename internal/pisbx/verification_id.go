@@ -7,7 +7,7 @@ import (
 	"slices"
 	"strings"
 
-	assets "github.com/y-writings/agent-sandbox-templates"
+	assets "github.com/yororaji/agent-sandbox-templates"
 )
 
 //go:embed probe.go verify.go
