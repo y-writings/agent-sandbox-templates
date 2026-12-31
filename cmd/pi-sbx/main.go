@@ -7,7 +7,7 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/y-writings/agent-sandbox-templates/internal/pisbx"
+	"github.com/yororaji/agent-sandbox-templates/internal/pisbx"
 )
 
 func main() {

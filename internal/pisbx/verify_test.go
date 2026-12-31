@@ -18,7 +18,7 @@ import (
 	"strings"
 	"testing"
 
-	assets "github.com/y-writings/agent-sandbox-templates"
+	assets "github.com/yororaji/agent-sandbox-templates"
 )
 
 func TestInspectWorkspaceClone(t *testing.T) {

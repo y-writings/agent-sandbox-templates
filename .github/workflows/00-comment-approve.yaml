@@ -71,7 +71,7 @@ jobs:
           permission-pull-requests: write
       - name: Approve documentation or non-executable config
         id: seal
-        uses: y-writings/pr-seal-action@def2623a8f12edd497ce0108c348bc2f01e39be1 # v0.1.1
+        uses: yororaji/pr-seal-action@def2623a8f12edd497ce0108c348bc2f01e39be1 # v0.1.1
         with:
           pull-request-number: ${{ github.event.pull_request.number }}
           require-expected-author: false
