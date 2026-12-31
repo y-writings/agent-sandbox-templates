@@ -2,32 +2,57 @@ name: "[00] Approve pull request from comment"
 on:
   issue_comment:
     types: [created]
-  pull_request_target:
+  pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
 permissions:
   contents: read
 jobs:
   approve:
     name: Approve pull request
-    if: >-
-      github.event.issue.pull_request && github.event.issue.state == 'open' && github.event.comment.user.login == 'y-writings' && github.event.comment.body == 'approve'
+    if: |-
+      github.event_name == 'issue_comment' &&
+      github.event.action == 'created' &&
+      github.event.issue.pull_request &&
+      github.event.issue.state == 'open' &&
+      github.event.comment.user.type == 'User' &&
+      github.event.repository.owner.id == 96107941 &&
+      github.event.comment.user.id == github.event.repository.owner.id &&
+      github.event.comment.body == 'approve'
     runs-on: ubuntu-latest
     steps:
+      # Actions expressions coerce types and compare strings case-insensitively.
+      - name: Check exact command and sender
+        id: check
+        run: |
+          jq -r '
+            select(env.GITHUB_EVENT_NAME == "issue_comment" and
+                   .action == "created" and
+                   (.issue.pull_request | type) == "object" and
+                   .issue.state == "open" and
+                   .comment.body == "approve" and
+                   .comment.user.type == "User" and
+                   .repository.owner.id == 96107941 and
+                   .comment.user.id == .repository.owner.id)
+            | "matched=true"
+          ' "$GITHUB_EVENT_PATH" >> "$GITHUB_OUTPUT"
       - name: Create approver GitHub App token
+        if: steps.check.outputs.matched == 'true'
         id: approver-token
-        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           app-id: ${{ vars.PR_APPROVER_APP_ID }}
           private-key: ${{ secrets.PR_APPROVER_APP_PRIVATE_KEY }}
           permission-pull-requests: write
       - name: Approve pull request
+        if: steps.check.outputs.matched == 'true'
         uses: hmarr/auto-approve-action@f0939ea97e9205ef24d872e76833fa908a770363 # v4.0.0
         with:
           pull-request-number: ${{ github.event.issue.number }}
           github-token: ${{ steps.approver-token.outputs.token }}
   approve-docs-and-config:
     name: Approve documentation or config pull request
-    if: github.event_name == 'pull_request_target'
+    if: >-
+      github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.PR_APPROVER_APP_ID != ''
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -38,7 +63,7 @@ jobs:
     steps:
       - name: Create approver GitHub App token
         id: approver-token
-        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           app-id: ${{ vars.PR_APPROVER_APP_ID }}
           private-key: ${{ secrets.PR_APPROVER_APP_PRIVATE_KEY }}

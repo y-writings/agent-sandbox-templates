@@ -1,6 +1,6 @@
 name: "[00] Entire checkpoint collection"
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, synchronize, edited, reopened]
 permissions:
   contents: read
@@ -10,6 +10,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   update-pr-body:
+    if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
     steps:
       - name: Collect checkpoints and update PR body
